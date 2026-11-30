@@ -1,4 +1,4 @@
-import concurrent.futures
+import asyncio
 import json
 import os
 import re
@@ -20,6 +20,11 @@ except Exception:
     except Exception:
         _gnews_decode = None
 
+try:
+    from googlenewsdecoder import gnews_decoder_async as _gnews_decode_async
+except Exception:
+    _gnews_decode_async = None
+
 BLOCKED_DOMAINS = (
     "tomshardware.com",
     "mlq.ai",
@@ -29,8 +34,13 @@ BLOCKED_DOMAINS = (
 
 
 def is_blocked_url(url: str) -> bool:
-    low = (url or "").lower()
-    return any(d in low for d in BLOCKED_DOMAINS)
+    if not url:
+        return False
+    host = urlparse(url.strip()).netloc.lower().split(":")[0]
+    if not host:
+        low = url.lower()
+        return any(d in low for d in BLOCKED_DOMAINS)
+    return any(host == d or host.endswith("." + d) for d in BLOCKED_DOMAINS)
 
 
 def clean_url(url: str) -> str:
@@ -46,6 +56,17 @@ def clean_url(url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(keep_qs), fragment=""))
 
 
+def _accept_decoded(decoded: str | None) -> str | None:
+    if not decoded:
+        return None
+    decoded = decoded.strip()
+    if decoded.startswith("http") and "news.google.com" not in decoded:
+        if is_blocked_url(decoded):
+            return None
+        return clean_url(decoded)
+    return None
+
+
 def resolve_real_url(url: str) -> str | None:
     """Resolve Google News redirect URLs to clean publisher URLs; return None if unresolved or blocked."""
     if not url:
@@ -58,14 +79,57 @@ def resolve_real_url(url: str) -> str | None:
     try:
         res = _gnews_decode(url)
         if isinstance(res, dict) and (res.get("success") or res.get("status")) and res.get("decoded_url"):
-            decoded = res["decoded_url"].strip()
-            if decoded.startswith("http") and "news.google.com" not in decoded:
-                if is_blocked_url(decoded):
-                    return None
-                return clean_url(decoded)
+            return _accept_decoded(res["decoded_url"])
     except Exception:
         pass
     return None
+
+
+def resolve_urls_batch(urls: list[str], chunk_size: int = 25) -> list[str | None]:
+    """Batch-resolve Google News URLs using gnews_decoder_async/gnewsdecoder list API."""
+    results: list[str | None] = [None] * len(urls)
+    gnews_indices: list[int] = []
+    gnews_urls: list[str] = []
+
+    for idx, raw_u in enumerate(urls):
+        u = (raw_u or "").strip()
+        if not u:
+            continue
+        if "news.google.com" not in u:
+            results[idx] = None if is_blocked_url(u) else clean_url(u)
+        else:
+            gnews_indices.append(idx)
+            gnews_urls.append(u)
+
+    if not gnews_urls:
+        return results
+
+    for start in range(0, len(gnews_urls), chunk_size):
+        chunk_idx = gnews_indices[start : start + chunk_size]
+        chunk_urls = gnews_urls[start : start + chunk_size]
+        decoded_list = None
+        if _gnews_decode_async is not None:
+            try:
+                decoded_list = asyncio.run(_gnews_decode_async(chunk_urls, timeout=10.0))
+            except Exception:
+                decoded_list = None
+        if decoded_list is None and _gnews_decode is not None:
+            try:
+                maybe_list = _gnews_decode(chunk_urls, timeout=10.0)
+                if isinstance(maybe_list, list):
+                    decoded_list = maybe_list
+            except Exception:
+                decoded_list = None
+
+        if isinstance(decoded_list, list) and len(decoded_list) == len(chunk_urls):
+            for idx, res in zip(chunk_idx, decoded_list):
+                if isinstance(res, dict) and (res.get("success") or res.get("status")) and res.get("decoded_url"):
+                    results[idx] = _accept_decoded(res["decoded_url"])
+        else:
+            for idx, u in zip(chunk_idx, chunk_urls):
+                results[idx] = resolve_real_url(u)
+
+    return results
 
 HEADERS = {
     "User-Agent": (
@@ -292,11 +356,10 @@ def fetch_kouzhaoge(when_days: int = 2) -> dict:
     ]
     for fb_url in fallback_feeds:
         fb_items, _ = fetch_feed(fb_url)
-        for it in fb_items[:8]:
-            if it["title"] in seen_titles:
-                continue
-            resolved = resolve_real_url(it["url"])
-            if not resolved:
+        batch_items = [it for it in fb_items[:8] if it["title"] not in seen_titles]
+        resolved_urls = resolve_urls_batch([it["url"] for it in batch_items])
+        for it, resolved in zip(batch_items, resolved_urls):
+            if not resolved or it["title"] in seen_titles:
                 continue
             seen_titles.add(it["title"])
             result["items"].append({"title": it["title"][:160], "url": resolved})
@@ -408,8 +471,7 @@ def main():
     if all_items:
         gnews_count = sum(1 for it in all_items if "news.google.com" in it.get("url", ""))
         print(f"[fetch_news] Resolving/cleaning {len(all_items)} URLs ({gnews_count} Google News links)...")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            resolved_urls = list(pool.map(resolve_real_url, [it["url"] for it in all_items]))
+        resolved_urls = resolve_urls_batch([it["url"] for it in all_items], chunk_size=25)
         resolved_ok = 0
         for it, new_u in zip(all_items, resolved_urls):
             if new_u and "news.google.com" not in it.get("url", ""):
