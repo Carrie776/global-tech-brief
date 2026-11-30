@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from urllib.parse import quote_plus
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlunparse
 
 import feedparser
 import requests
@@ -20,20 +20,52 @@ except Exception:
     except Exception:
         _gnews_decode = None
 
+BLOCKED_DOMAINS = (
+    "tomshardware.com",
+    "mlq.ai",
+    "fourweekmba.com",
+    "shattered.io",
+)
 
-def decode_gnews_url(url: str) -> str:
-    """Resolve Google News RSS redirect URLs to real publisher URLs."""
-    if not url or "news.google.com/rss/articles/" not in url or _gnews_decode is None:
+
+def is_blocked_url(url: str) -> bool:
+    low = (url or "").lower()
+    return any(d in low for d in BLOCKED_DOMAINS)
+
+
+def clean_url(url: str) -> str:
+    """Strip tracking query params (utm_*, fbclid, etc.) and fragments."""
+    if not url:
         return url
+    parsed = urlparse(url.strip())
+    keep_qs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+        if not k.lower().startswith(("utm_", "fbclid", "gclid", "guccounter", "oc"))
+    ]
+    return urlunparse(parsed._replace(query=urlencode(keep_qs), fragment=""))
+
+
+def resolve_real_url(url: str) -> str | None:
+    """Resolve Google News redirect URLs to clean publisher URLs; return None if unresolved or blocked."""
+    if not url:
+        return None
+    url = url.strip()
+    if "news.google.com" not in url:
+        return None if is_blocked_url(url) else clean_url(url)
+    if _gnews_decode is None:
+        return None
     try:
         res = _gnews_decode(url)
         if isinstance(res, dict) and (res.get("success") or res.get("status")) and res.get("decoded_url"):
             decoded = res["decoded_url"].strip()
-            if decoded.startswith("http"):
-                return decoded
+            if decoded.startswith("http") and "news.google.com" not in decoded:
+                if is_blocked_url(decoded):
+                    return None
+                return clean_url(decoded)
     except Exception:
         pass
-    return url
+    return None
 
 HEADERS = {
     "User-Agent": (
@@ -110,6 +142,7 @@ OUTLETS = [
         "name": "IT之家",
         "feeds": [
             "https://www.ithome.com/rss/",
+            "https://news.google.com/rss/search?q=site:ithome.com+(芯片+OR+AI+OR+半导体+OR+苹果+OR+英伟达+OR+华为)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
         ],
     },
     {
@@ -134,6 +167,7 @@ OUTLETS = [
         "name": "TechNews 科技新报",
         "feeds": [
             "https://technews.tw/feed/",
+            "https://news.google.com/rss/search?q=site:technews.tw+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
         ],
     },
     {
@@ -155,12 +189,14 @@ OUTLETS = [
     },
 ]
 
-# 5大核心赛道与重点公司主动补搜
+# 6大核心赛道与重点公司主动补搜（均衡覆盖，防止存储刷屏）
 THEME_QUERIES = [
-    "HBM OR DRAM OR NAND memory supercycle Samsung SK Hynix Micron",
+    "Anthropic OR Claude OR OpenAI OR xAI OR Grok Nvidia GPU B300 GB300 Blackwell",
+    "Apple OR TSMC A14 OR A16 OR 2nm foundry chip",
+    "Huawei Ascend OR 华为 HBM OR 昇腾 OR DeepSeek 算子 OR FlashMLA OR DeepGEMM",
+    "HBM OR DRAM OR NAND Samsung SK Hynix Micron memory",
     "optical transceiver OR co-packaged optics OR 中际旭创 OR 新易盛 OR 天孚通信",
-    "AI data center power OR liquid cooling OR custom ASIC Broadcom MediaTek",
-    "SMIC OR CXMT OR NAURA OR Cambricon OR Xiaomi OR Foxconn semiconductor",
+    "SMIC OR CXMT OR NAURA OR Cambricon OR Broadcom OR MediaTek ASIC",
 ]
 
 
@@ -204,7 +240,7 @@ def fetch_feed(url: str):
             title = clean_html(e.get("title", ""), 180)
             if not link or not title:
                 continue
-            if "tomshardware.com" in link.lower():
+            if is_blocked_url(link):
                 continue
             dt = parse_dt(e)
             author = e.get("author", "") or (
@@ -224,9 +260,10 @@ def fetch_feed(url: str):
         return [], str(exc)
 
 
-def fetch_kouzhaoge() -> dict:
+def fetch_kouzhaoge(when_days: int = 2) -> dict:
     url = "https://www.jintiankansha.me/column/PZ2qKVVGyT"
     result = {"source_url": url, "status": "ok", "items": [], "error": ""}
+    seen_titles = set()
     try:
         resp = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
         resp.raise_for_status()
@@ -240,14 +277,40 @@ def fetch_kouzhaoge() -> dict:
             if "/t/" in href or "article" in href or "item" in href:
                 seen.add(href)
                 full_url = href if href.startswith("http") else f"https://www.jintiankansha.me{href}"
-                result["items"].append({"title": text[:160], "url": full_url})
+                title_clean = text[:160]
+                seen_titles.add(title_clean)
+                result["items"].append({"title": title_clean, "url": clean_url(full_url)})
+            if len(result["items"]) >= 12:
+                break
+    except Exception as exc:
+        result["error"] = str(exc)
+
+    # 备用源：Google News RSS 检索“口罩哥研报60秒”及新浪财经转载
+    fallback_feeds = [
+        f"https://news.google.com/rss/search?q={quote_plus('\"口罩哥研报60秒\"')}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+        f"https://news.google.com/rss/search?q={quote_plus('site:finance.sina.com.cn \"口罩哥\"')}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+    ]
+    for fb_url in fallback_feeds:
+        fb_items, _ = fetch_feed(fb_url)
+        for it in fb_items[:8]:
+            if it["title"] in seen_titles:
+                continue
+            resolved = resolve_real_url(it["url"])
+            if not resolved:
+                continue
+            seen_titles.add(it["title"])
+            result["items"].append({"title": it["title"][:160], "url": resolved})
             if len(result["items"]) >= 15:
                 break
-        if not result["items"]:
-            result["status"] = "empty"
-    except Exception as exc:
+        if len(result["items"]) >= 15:
+            break
+
+    if result["items"]:
+        result["status"] = "ok"
+    elif result["error"]:
         result["status"] = "error"
-        result["error"] = str(exc)
+    else:
+        result["status"] = "empty"
     return result
 
 
@@ -265,6 +328,7 @@ def main():
     else:
         lookback_hours = 72 if now_bj.weekday() == 0 else 24
 
+    when_days = 3 if lookback_hours >= 72 else 2
     cutoff_start_utc = now_utc - timedelta(hours=lookback_hours)
     cutoff_start_la = cutoff_start_utc.astimezone(la_tz)
 
@@ -278,7 +342,7 @@ def main():
             "lookback_hours": lookback_hours,
             "generated_utc": now_utc.isoformat(),
         },
-        "kouzhaoge": fetch_kouzhaoge(),
+        "kouzhaoge": fetch_kouzhaoge(when_days=when_days),
         "outlets": [],
         "theme_supplement": [],
     }
@@ -288,9 +352,10 @@ def main():
         candidates = []
         errors = []
         for feed_url in outlet["feeds"]:
-            items, err = fetch_feed(feed_url)
+            actual_feed = feed_url.replace("when:2d", f"when:{when_days}d")
+            items, err = fetch_feed(actual_feed)
             if err:
-                errors.append({"feed": feed_url, "error": err})
+                errors.append({"feed": actual_feed, "error": err})
             for item in items:
                 if item["url"] in seen_urls:
                     continue
@@ -306,53 +371,81 @@ def main():
         output["outlets"].append({
             "id": outlet["id"],
             "name": outlet["name"],
-            "candidate_count": len(candidates[:18]),
-            "candidates": candidates[:18],
+            "candidate_count": len(candidates[:24]),
+            "candidates": candidates[:24],
             "errors": errors,
         })
 
+    seen_theme_urls = set()
     for q in THEME_QUERIES:
-        url = f"https://news.google.com/rss/search?q={quote_plus(q)}+when:2d&hl=en-US&gl=US&ceid=US:en"
+        if re.search(r"[\u4e00-\u9fff]", q):
+            hl, gl, ceid = "zh-CN", "CN", "CN:zh-Hans"
+        else:
+            hl, gl, ceid = "en-US", "US", "US:en"
+        url = f"https://news.google.com/rss/search?q={quote_plus(q)}+when:{when_days}d&hl={hl}&gl={gl}&ceid={ceid}"
         items, _ = fetch_feed(url)
-        for item in items[:6]:
+        added = 0
+        for item in items:
+            if item["url"] in seen_theme_urls:
+                continue
+            if item["published_utc"]:
+                pub_dt = datetime.fromisoformat(item["published_utc"])
+                if pub_dt < (cutoff_start_utc - timedelta(hours=2)):
+                    continue
+            seen_theme_urls.add(item["url"])
             output["theme_supplement"].append(item)
+            added += 1
+            if added >= 6:
+                break
         time.sleep(0.3)
 
-    # 统一将 Google News 跳转链解码为原媒体直链，并分配短编号 cid（防止大模型复制长链接出错）
+    # 统一将 Google News 跳转链解码并清洗为原媒体直链；解码失败或命中屏蔽域名直接丢弃，绝不放出 news.google.com 长链
     all_items = []
     for o in output["outlets"]:
         all_items.extend(o["candidates"])
     all_items.extend(output["theme_supplement"])
 
-    gnews_items = [it for it in all_items if "news.google.com/rss/articles/" in it.get("url", "")]
-    if gnews_items and _gnews_decode is not None:
-        print(f"[fetch_news] Decoding {len(gnews_items)} Google News URLs to direct publisher URLs...")
+    if all_items:
+        gnews_count = sum(1 for it in all_items if "news.google.com" in it.get("url", ""))
+        print(f"[fetch_news] Resolving/cleaning {len(all_items)} URLs ({gnews_count} Google News links)...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            decoded_urls = list(pool.map(decode_gnews_url, [it["url"] for it in gnews_items]))
-        decoded_ok = 0
-        for it, new_u in zip(gnews_items, decoded_urls):
-            if new_u != it["url"]:
+            resolved_urls = list(pool.map(resolve_real_url, [it["url"] for it in all_items]))
+        resolved_ok = 0
+        for it, new_u in zip(all_items, resolved_urls):
+            if new_u and "news.google.com" not in it.get("url", ""):
                 it["url"] = new_u
-                decoded_ok += 1
-        print(f"[fetch_news] Decoded {decoded_ok}/{len(gnews_items)} Google News URLs.")
+            elif new_u:
+                it["url"] = new_u
+                resolved_ok += 1
+            else:
+                it["url"] = ""
+        print(f"[fetch_news] Resolved {resolved_ok}/{gnews_count} Google News URLs.")
 
-    # 剔除可能解码后落到被排除域名（如 tomshardware.com）的条目，并分配短 ID
+    # 剔除解码失败（空 URL）及被排除域名的条目，并分配短 ID
     cid_idx = 1
     for o in output["outlets"]:
         filtered = []
+        seen_clean = set()
         for it in o["candidates"]:
-            if "tomshardware.com" in it.get("url", "").lower():
+            u = it.get("url", "")
+            if not u or "news.google.com" in u or is_blocked_url(u) or u in seen_clean:
                 continue
+            seen_clean.add(u)
             it["cid"] = f"C{cid_idx:03d}"
             cid_idx += 1
             filtered.append(it)
+            if len(filtered) >= 18:
+                break
         o["candidates"] = filtered
         o["candidate_count"] = len(filtered)
 
     filtered_theme = []
+    seen_theme_clean = set()
     for it in output["theme_supplement"]:
-        if "tomshardware.com" in it.get("url", "").lower():
+        u = it.get("url", "")
+        if not u or "news.google.com" in u or is_blocked_url(u) or u in seen_theme_clean:
             continue
+        seen_theme_clean.add(u)
         it["cid"] = f"C{cid_idx:03d}"
         cid_idx += 1
         filtered_theme.append(it)
