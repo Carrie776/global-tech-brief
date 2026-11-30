@@ -350,9 +350,11 @@ def fetch_kouzhaoge(when_days: int = 2) -> dict:
         result["error"] = str(exc)
 
     # 备用源：Google News RSS 检索“口罩哥研报60秒”及新浪财经转载
+    q_kzg_1 = quote_plus('"口罩哥研报60秒"')
+    q_kzg_2 = quote_plus('site:finance.sina.com.cn "口罩哥"')
     fallback_feeds = [
-        f"https://news.google.com/rss/search?q={quote_plus('\"口罩哥研报60秒\"')}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
-        f"https://news.google.com/rss/search?q={quote_plus('site:finance.sina.com.cn \"口罩哥\"')}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+        f"https://news.google.com/rss/search?q={q_kzg_1}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+        f"https://news.google.com/rss/search?q={q_kzg_2}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
     ]
     for fb_url in fallback_feeds:
         fb_items, _ = fetch_feed(fb_url)
