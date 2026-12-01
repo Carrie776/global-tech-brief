@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import feedparser
 import requests
@@ -32,6 +32,31 @@ BLOCKED_DOMAINS = (
     "mlq.ai",
     "fourweekmba.com",
     "shattered.io",
+)
+
+# 用户确认的重点公司与核心赛道关键词（用于候选取舍与优先级排序）
+PRIORITY_KEYWORDS = (
+    # 一、AI 芯片与大模型巨头
+    "nvidia", "英伟达", "輝達", "amd", "broadcom", "博通", "intel", "英特尔", "英特爾",
+    "qualcomm", "高通", "marvell", "迈威尔", "arm", "mediatek", "联发科", "聯發科",
+    "google", "谷歌", "tpu", "microsoft", "微软", "微軟", "amazon", "亚马逊", "亞馬遜",
+    "aws", "trainium", "meta", "openai", "anthropic", "claude", "xai", "grok", "tesla", "特斯拉",
+    # 二、晶圆代工、封测与半导体设备
+    "tsmc", "台积电", "台積電", "smic", "中芯国际", "中芯國際", "华虹", "華虹", "asml",
+    # 三、存储芯片（HBM / DRAM / NAND）
+    "sk hynix", "hynix", "海力士", "samsung", "三星", "micron", "美光",
+    "kioxia", "铠侠", "鎧俠", "cxmt", "长鑫", "長鑫", "ymtc", "长江存储", "長江存儲",
+    # 四、消费电子、端侧 AI 与港/A 股硬件龙头
+    "apple", "苹果", "蘋果", "huawei", "华为", "華為", "lenovo", "联想", "聯想",
+    "foxconn", "hon hai", "鸿海", "鴻海", "富士康",
+    # 五、AI 服务器、光互联、PCB 与算力链
+    "工业富联", "工業富聯", "supermicro", "超微电脑", "超微電腦", "dell", "戴尔", "戴爾",
+    "中际旭创", "中際旭創", "coherent", "lumentum",
+    # 六、核心赛道关键词
+    "hbm", "dram", "nand", "存储", "記憶體", "cowos", "先进封装", "先進封裝",
+    "cpo", "硅光", "矽光子", "光模块", "光模組", "光通讯", "光通訊", "800g", "1.6t",
+    "asic", "定制芯片", "客製化晶片", "ai服务器", "ai伺服器", "液冷", "数据中心电力", "資料中心電力",
+    "ai手机", "ai手機", "ai pc", "ai眼镜", "ai眼鏡", "人形机器人", "人形機器人", "具身智能",
 )
 
 
@@ -133,6 +158,12 @@ def resolve_urls_batch(urls: list[str], chunk_size: int = 25) -> list[str | None
 
     return results
 
+
+def keyword_hit_count(item: dict) -> int:
+    text = f"{item.get('title', '')} {item.get('summary', '')}".lower()
+    return sum(1 for kw in PRIORITY_KEYWORDS if kw in text)
+
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -144,14 +175,15 @@ HEADERS = {
 
 TIMEOUT = 15
 
-# 13 家固定媒体配置（主 RSS / 公开入口 + 域名限定补搜 RSS）
+# 13 家固定媒体配置（围绕重点公司与核心赛道增强覆盖，目标每家稳定输出 10 条）
 OUTLETS = [
     {
         "id": "01",
         "name": "Reuters 路透社",
         "feeds": [
             "https://news.google.com/rss/search?q=site:reuters.com/technology+when:2d&hl=en-US&gl=US&ceid=US:en",
-            "https://news.google.com/rss/search?q=site:reuters.com+(semiconductor+OR+AI+OR+Nvidia+OR+TSMC+OR+Apple)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:reuters.com+(Nvidia+OR+AMD+OR+Broadcom+OR+Intel+OR+Qualcomm+OR+TSMC+OR+ASML)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:reuters.com+(Apple+OR+Microsoft+OR+Google+OR+Amazon+OR+Meta+OR+OpenAI+OR+Anthropic+OR+Tesla)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -159,7 +191,8 @@ OUTLETS = [
         "name": "Bloomberg 彭博",
         "feeds": [
             "https://feeds.bloomberg.com/technology/news.rss",
-            "https://news.google.com/rss/search?q=site:bloomberg.com/news/articles+(AI+OR+chip+OR+tech+OR+Nvidia+OR+Apple)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:bloomberg.com/news/articles+(Nvidia+OR+TSMC+OR+Apple+OR+AMD+OR+Broadcom+OR+ASML+OR+HBM)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:bloomberg.com/news/articles+(OpenAI+OR+Anthropic+OR+Google+OR+Microsoft+OR+Amazon+OR+Meta+OR+xAI)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -168,7 +201,7 @@ OUTLETS = [
         "feeds": [
             "https://asia.nikkei.com/rss/feed/nar",
             "https://news.google.com/rss/search?q=site:asia.nikkei.com/Business/Tech+when:2d&hl=en-US&gl=US&ceid=US:en",
-            "https://news.google.com/rss/search?q=site:asia.nikkei.com+(chip+OR+semiconductor+OR+AI+OR+TSMC+OR+Samsung)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:asia.nikkei.com+(TSMC+OR+Samsung+OR+Hynix+OR+Kioxia+OR+Huawei+OR+Foxconn+OR+SMIC+OR+Apple)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -176,7 +209,8 @@ OUTLETS = [
         "name": "Yahoo Finance 雅虎财经",
         "feeds": [
             "https://finance.yahoo.com/news/rssindex",
-            "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Nvidia+OR+AMD+OR+TSMC+OR+AI+OR+Apple+OR+Broadcom)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Nvidia+OR+AMD+OR+Broadcom+OR+TSMC+OR+Micron+OR+Supermicro+OR+Dell)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Apple+OR+Microsoft+OR+Google+OR+Meta+OR+Amazon+OR+Coherent+OR+Lumentum)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -184,7 +218,7 @@ OUTLETS = [
         "name": "Wccftech",
         "feeds": [
             "https://wccftech.com/feed/",
-            "https://news.google.com/rss/search?q=site:wccftech.com+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:wccftech.com+(Nvidia+OR+AMD+OR+Intel+OR+TSMC+OR+Apple+OR+Qualcomm+OR+Samsung+OR+HBM)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -193,6 +227,7 @@ OUTLETS = [
         "feeds": [
             "https://economictimes.indiatimes.com/tech/rssfeeds/13357270.cms",
             "https://news.google.com/rss/search?q=site:economictimes.indiatimes.com/tech+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
+            "https://news.google.com/rss/search?q=site:economictimes.indiatimes.com+(Nvidia+OR+Apple+OR+Foxconn+OR+Google+OR+Microsoft+OR+OpenAI+OR+semiconductor)+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
         ],
     },
     {
@@ -200,6 +235,7 @@ OUTLETS = [
         "name": "爱集微",
         "feeds": [
             "https://news.google.com/rss/search?q=site:laoyaoba.com+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+            "https://news.google.com/rss/search?q=site:laoyaoba.com+(台积电+OR+英伟达+OR+中芯国际+OR+华虹+OR+长鑫+OR+长江存储+OR+海力士+OR+美光)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
             "https://news.google.com/rss/search?q=site:jw.ijiwei.com+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
         ],
     },
@@ -208,15 +244,16 @@ OUTLETS = [
         "name": "IT之家",
         "feeds": [
             "https://www.ithome.com/rss/",
-            "https://news.google.com/rss/search?q=site:ithome.com+(芯片+OR+AI+OR+半导体+OR+苹果+OR+英伟达+OR+华为)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+            "https://news.google.com/rss/search?q=site:ithome.com+(英伟达+OR+AMD+OR+苹果+OR+华为+OR+联想+OR+台积电+OR+高通+OR+联发科)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
         ],
     },
     {
         "id": "09",
         "name": "新浪财经",
         "feeds": [
-            "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(芯片+OR+半导体+OR+算力+OR+光模块+OR+存储+OR+英伟达+OR+台积电)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
-            "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(小米+OR+中芯国际+OR+寒武纪+OR+中际旭创+OR+北方华创+OR+立讯精密)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+            "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(英伟达+OR+台积电+OR+博通+OR+ASML+OR+海力士+OR+美光+OR+HBM+OR+存储)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+            "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(中芯国际+OR+华虹+OR+工业富联+OR+中际旭创+OR+华为+OR+苹果+OR+联想)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+            "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(光模块+OR+CPO+OR+液冷+OR+AI服务器+OR+人形机器人+OR+具身智能)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
         ],
     },
     {
@@ -233,7 +270,7 @@ OUTLETS = [
         "name": "TechNews 科技新报",
         "feeds": [
             "https://technews.tw/feed/",
-            "https://news.google.com/rss/search?q=site:technews.tw+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
+            "https://news.google.com/rss/search?q=site:technews.tw+(台積電+OR+輝達+OR+鴻海+OR+聯發科+OR+三星+OR+海力士+OR+美光+OR+HBM)+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
         ],
     },
     {
@@ -241,7 +278,7 @@ OUTLETS = [
         "name": "经济日报（台湾）",
         "feeds": [
             "https://money.udn.com/rssfeed/news/1001/5591?ch=money",
-            "https://news.google.com/rss/search?q=site:money.udn.com+(半導體+OR+台積電+OR+鴻海+OR+聯發科+OR+AI伺服器+OR+記憶體)+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
+            "https://news.google.com/rss/search?q=site:money.udn.com+(台積電+OR+鴻海+OR+聯發科+OR+輝達+OR+AI伺服器+OR+記憶體+OR+矽光子)+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
         ],
     },
     {
@@ -250,19 +287,9 @@ OUTLETS = [
         "feeds": [
             "https://www.ctee.com.tw/rss_web/livenews/tech",
             "https://www.ctee.com.tw/rss_web/livenews/industry",
-            "https://news.google.com/rss/search?q=site:ctee.com.tw+(半導體+OR+台積電+OR+AI+OR+光通訊+OR+記憶體)+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
+            "https://news.google.com/rss/search?q=site:ctee.com.tw+(台積電+OR+鴻海+OR+聯發科+OR+輝達+OR+CoWoS+OR+光通訊+OR+記憶體)+when:2d&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
         ],
     },
-]
-
-# 6大核心赛道与重点公司主动补搜（均衡覆盖，防止存储刷屏）
-THEME_QUERIES = [
-    "Anthropic OR Claude OR OpenAI OR xAI OR Grok Nvidia GPU B300 GB300 Blackwell",
-    "Apple OR TSMC A14 OR A16 OR 2nm foundry chip",
-    "Huawei Ascend OR 华为 HBM OR 昇腾 OR DeepSeek 算子 OR FlashMLA OR DeepGEMM",
-    "HBM OR DRAM OR NAND Samsung SK Hynix Micron memory",
-    "optical transceiver OR co-packaged optics OR 中际旭创 OR 新易盛 OR 天孚通信",
-    "SMIC OR CXMT OR NAURA OR Cambricon OR Broadcom OR MediaTek ASIC",
 ]
 
 
@@ -326,141 +353,6 @@ def fetch_feed(url: str):
         return [], str(exc)
 
 
-def fetch_kouzhaoge(
-    when_days: int = 2,
-    lookback_hours: int = 24,
-    now_utc: datetime | None = None,
-) -> dict:
-    if now_utc is None:
-        now_utc = datetime.now(timezone.utc)
-
-    rss_url = os.getenv("KOUZHAOGE_RSS_URL", "").strip()
-    # 工作日取 36h（覆盖前晚公众号推送），周一取 72h
-    kzg_window_hours = 72 if lookback_hours >= 72 else max(lookback_hours, 36)
-    kzg_cutoff_utc = now_utc - timedelta(hours=kzg_window_hours)
-
-    # 最高优先级：微信公众号真实 RSS 源（如 WeWe-RSS / RSSHub）
-    if rss_url:
-        rss_result = {
-            "source_type": "wechat_rss",
-            "source_url": "KOUZHAOGE_RSS_URL",
-            "status": "ok",
-            "items": [],
-            "error": "",
-        }
-        try:
-            resp = requests.get(rss_url, headers=HEADERS, timeout=TIMEOUT)
-            resp.raise_for_status()
-            parsed = feedparser.parse(resp.content)
-            seen_titles = set()
-            for e in parsed.entries[:20]:
-                title = clean_html(e.get("title", ""), 180)
-                if not title or title in seen_titles:
-                    continue
-                pub_dt = parse_dt(e)
-                if pub_dt and pub_dt < kzg_cutoff_utc:
-                    continue
-                raw_body = ""
-                content_list = e.get("content")
-                if isinstance(content_list, list) and content_list:
-                    first_c = content_list[0]
-                    if isinstance(first_c, dict):
-                        raw_body = first_c.get("value", "") or ""
-                if not raw_body:
-                    raw_body = e.get("summary", "") or e.get("description", "") or ""
-                body_clean = clean_html(raw_body, 800)
-                link = clean_url(e.get("link", "").strip()) if e.get("link") else ""
-                seen_titles.add(title)
-                rss_result["items"].append({
-                    "title": title,
-                    "url": link,
-                    "published_utc": pub_dt.isoformat() if pub_dt else "",
-                    "summary": body_clean,
-                })
-                if len(rss_result["items"]) >= 12:
-                    break
-
-            if rss_result["items"]:
-                print(
-                    f"[fetch_news] Kouzhaoge (WeChat RSS): fetched {len(rss_result['items'])} articles "
-                    f"(window={kzg_window_hours}h)"
-                )
-                for it in rss_result["items"]:
-                    print(f"  - [Kouzhaoge] {it['title']} (summary_len={len(it['summary'])})")
-                return rss_result
-            print(
-                f"[fetch_news] Kouzhaoge (WeChat RSS): 0 articles in {kzg_window_hours}h window, "
-                "falling back to public sources..."
-            )
-        except Exception as exc:
-            print(f"[fetch_news] Kouzhaoge (WeChat RSS) failed: {exc}; falling back to public sources...")
-
-    # 公网兜底源（仅当 KOUZHAOGE_RSS_URL 未配置或抓取失败/为空时触发）
-    url = "https://www.jintiankansha.me/column/PZ2qKVVGyT"
-    result = {"source_type": "public_fallback", "source_url": url, "status": "ok", "items": [], "error": ""}
-    seen_titles = set()
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        seen = set()
-        for a in soup.find_all("a", href=True):
-            text = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-            href = a["href"]
-            if len(text) < 8 or href in seen:
-                continue
-            if "/t/" in href or "article" in href or "item" in href:
-                seen.add(href)
-                full_url = href if href.startswith("http") else f"https://www.jintiankansha.me{href}"
-                title_clean = text[:160]
-                seen_titles.add(title_clean)
-                result["items"].append({"title": title_clean, "url": clean_url(full_url)})
-            if len(result["items"]) >= 12:
-                break
-    except Exception as exc:
-        result["error"] = str(exc)
-
-    # 备用源：Google News RSS 检索“口罩哥研报60秒”及新浪财经转载
-    q_kzg_1 = quote_plus('"口罩哥研报60秒"')
-    q_kzg_2 = quote_plus('site:finance.sina.com.cn "口罩哥"')
-    fallback_feeds = [
-        f"https://news.google.com/rss/search?q={q_kzg_1}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
-        f"https://news.google.com/rss/search?q={q_kzg_2}+when:{when_days}d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
-    ]
-    for fb_url in fallback_feeds:
-        fb_items, _ = fetch_feed(fb_url)
-        batch_items = [it for it in fb_items[:8] if it["title"] not in seen_titles]
-        resolved_urls = resolve_urls_batch([it["url"] for it in batch_items])
-        for it, resolved in zip(batch_items, resolved_urls):
-            if not resolved or it["title"] in seen_titles:
-                continue
-            seen_titles.add(it["title"])
-            result["items"].append({
-                "title": it["title"][:160],
-                "url": resolved,
-                "summary": it.get("summary", "")[:500],
-            })
-            if len(result["items"]) >= 15:
-                break
-        if len(result["items"]) >= 15:
-            break
-
-    if result["items"]:
-        result["status"] = "ok"
-    elif result["error"]:
-        result["status"] = "error"
-    else:
-        result["status"] = "empty"
-
-    print(
-        f"[fetch_news] Kouzhaoge (public fallback): fetched {len(result['items'])} articles "
-        f"(status={result['status']})"
-    )
-    for it in result["items"]:
-        print(f"  - [Kouzhaoge] {it['title']}")
-    return result
-
-
 def main():
     now_utc = datetime.now(timezone.utc)
     la_tz = ZoneInfo("America/Los_Angeles")
@@ -468,7 +360,7 @@ def main():
     now_la = now_utc.astimezone(la_tz)
     now_bj = now_utc.astimezone(bj_tz)
 
-    # 原排期：北京时间周一早上07:30（对应圣何塞周日下午）取72小时，其余取24小时
+    # 原排期：北京时间周一早上取 72 小时，其余工作日取 24 小时
     override_hours = os.getenv("LOOKBACK_HOURS", "").strip()
     if override_hours.isdigit():
         lookback_hours = int(override_hours)
@@ -489,9 +381,7 @@ def main():
             "lookback_hours": lookback_hours,
             "generated_utc": now_utc.isoformat(),
         },
-        "kouzhaoge": fetch_kouzhaoge(when_days=when_days, lookback_hours=lookback_hours, now_utc=now_utc),
         "outlets": [],
-        "theme_supplement": [],
     }
 
     for outlet in OUTLETS:
@@ -499,10 +389,10 @@ def main():
         candidates = []
         errors = []
         for feed_url in outlet["feeds"]:
-            actual_feed = feed_url.replace("when:2d", f"when:{when_days}d")
-            items, err = fetch_feed(actual_feed)
+            eff_url = feed_url.replace("when:2d", f"when:{when_days}d")
+            items, err = fetch_feed(eff_url)
             if err:
-                errors.append({"feed": actual_feed, "error": err})
+                errors.append({"feed": eff_url, "error": err})
             for item in items:
                 if item["url"] in seen_urls:
                     continue
@@ -510,47 +400,29 @@ def main():
                     pub_dt = datetime.fromisoformat(item["published_utc"])
                     if pub_dt < (cutoff_start_utc - timedelta(hours=2)):
                         continue
+                item["kw_hits"] = keyword_hit_count(item)
                 seen_urls.add(item["url"])
                 candidates.append(item)
-            time.sleep(0.3)
+            time.sleep(0.25)
 
-        candidates.sort(key=lambda x: x.get("published_utc", ""), reverse=True)
+        # 优先排布命中重点公司/赛道关键词的候选，其次按发布时间倒序；每家保留最多 25 条供大模型挑 10 条
+        candidates.sort(
+            key=lambda x: (1 if x.get("kw_hits", 0) > 0 else 0, x.get("kw_hits", 0), x.get("published_utc", "")),
+            reverse=True,
+        )
+        top_cands = candidates[:25]
         output["outlets"].append({
             "id": outlet["id"],
             "name": outlet["name"],
-            "candidate_count": len(candidates[:24]),
-            "candidates": candidates[:24],
+            "candidate_count": len(top_cands),
+            "candidates": top_cands,
             "errors": errors,
         })
 
-    seen_theme_urls = set()
-    for q in THEME_QUERIES:
-        if re.search(r"[\u4e00-\u9fff]", q):
-            hl, gl, ceid = "zh-CN", "CN", "CN:zh-Hans"
-        else:
-            hl, gl, ceid = "en-US", "US", "US:en"
-        url = f"https://news.google.com/rss/search?q={quote_plus(q)}+when:{when_days}d&hl={hl}&gl={gl}&ceid={ceid}"
-        items, _ = fetch_feed(url)
-        added = 0
-        for item in items:
-            if item["url"] in seen_theme_urls:
-                continue
-            if item["published_utc"]:
-                pub_dt = datetime.fromisoformat(item["published_utc"])
-                if pub_dt < (cutoff_start_utc - timedelta(hours=2)):
-                    continue
-            seen_theme_urls.add(item["url"])
-            output["theme_supplement"].append(item)
-            added += 1
-            if added >= 6:
-                break
-        time.sleep(0.3)
-
-    # 统一将 Google News 跳转链解码并清洗为原媒体直链；解码失败或命中屏蔽域名直接丢弃，绝不放出 news.google.com 长链
+    # 统一将 Google News 跳转链解码为原媒体直链，丢弃无法解码或命中黑名单的条目
     all_items = []
     for o in output["outlets"]:
         all_items.extend(o["candidates"])
-    all_items.extend(output["theme_supplement"])
 
     if all_items:
         gnews_count = sum(1 for it in all_items if "news.google.com" in it.get("url", ""))
@@ -567,35 +439,23 @@ def main():
                 it["url"] = ""
         print(f"[fetch_news] Resolved {resolved_ok}/{gnews_count} Google News URLs.")
 
-    # 剔除解码失败（空 URL）及被排除域名的条目，并分配短 ID
+    # 清洗无效链接、按真实 URL 去重、并分配短编号 cid
     cid_idx = 1
     for o in output["outlets"]:
         filtered = []
-        seen_clean = set()
+        seen_real_urls = set()
         for it in o["candidates"]:
             u = it.get("url", "")
-            if not u or "news.google.com" in u or is_blocked_url(u) or u in seen_clean:
+            if not u or "news.google.com" in u or is_blocked_url(u):
                 continue
-            seen_clean.add(u)
+            if u in seen_real_urls:
+                continue
+            seen_real_urls.add(u)
             it["cid"] = f"C{cid_idx:03d}"
             cid_idx += 1
             filtered.append(it)
-            if len(filtered) >= 18:
-                break
         o["candidates"] = filtered
         o["candidate_count"] = len(filtered)
-
-    filtered_theme = []
-    seen_theme_clean = set()
-    for it in output["theme_supplement"]:
-        u = it.get("url", "")
-        if not u or "news.google.com" in u or is_blocked_url(u) or u in seen_theme_clean:
-            continue
-        seen_theme_clean.add(u)
-        it["cid"] = f"C{cid_idx:03d}"
-        cid_idx += 1
-        filtered_theme.append(it)
-    output["theme_supplement"] = filtered_theme
 
     os.makedirs("data", exist_ok=True)
     with open("data/candidates.json", "w", encoding="utf-8") as f:

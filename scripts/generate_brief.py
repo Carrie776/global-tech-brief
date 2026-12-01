@@ -27,21 +27,6 @@ OUTLET_ORDER = [
 RESPONSE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "kouzhaoge_note": {"type": "STRING"},
-        "focus_items": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "cid": {"type": "STRING"},
-                    "title": {"type": "STRING"},
-                    "bullets": {"type": "ARRAY", "items": {"type": "STRING"}},
-                    "source_label": {"type": "STRING"},
-                    "url": {"type": "STRING"},
-                },
-                "required": ["cid", "title", "bullets", "source_label", "url"],
-            },
-        },
         "sections": {
             "type": "ARRAY",
             "items": {
@@ -68,59 +53,67 @@ RESPONSE_SCHEMA = {
             },
         },
     },
-    "required": ["kouzhaoge_note", "focus_items", "sections"],
+    "required": ["sections"],
 }
 
 
-def render_card(item: dict) -> str:
-    title = html.escape(item["title"])
-    bullets_html = "".join(
-        f'<p class="bullet">• {html.escape(b.lstrip("• ").strip())}</p>'
-        for b in item.get("bullets", [])[:2]
-    )
-    src = html.escape(item["source_label"])
-    url = html.escape(item["url"], quote=True)
+def render_card(item: dict, card_idx: int) -> str:
+    raw_title = item["title"].strip()
+    clean_bullets = [b.lstrip("• ").strip() for b in item.get("bullets", [])[:2] if b.strip()]
+    raw_url = item["url"].strip()
+    raw_src = item["source_label"].strip()
+
+    title_esc = html.escape(raw_title)
+    bullets_html = "".join(f'<p class="bullet">• {html.escape(b)}</p>' for b in clean_bullets)
+    src_esc = html.escape(raw_src)
+    url_esc = html.escape(raw_url, quote=True)
+    bullets_json = html.escape(json.dumps(clean_bullets, ensure_ascii=False), quote=True)
+
     return (
-        '<article class="card">'
-        f'<h3 class="card-title">⭐{title}</h3>'
+        f'<article class="card" data-id="{card_idx}" data-title="{title_esc}" '
+        f'data-bullets="{bullets_json}" data-url="{url_esc}" onclick="toggleCard(this, event)">'
+        f'<div class="card-head">'
+        f'<h3 class="card-title">⭐{title_esc}</h3>'
+        f'<button type="button" class="pick-btn" aria-label="勾选此新闻"></button>'
+        f'</div>'
         f'{bullets_html}'
-        f'<p class="source"><a href="{url}" target="_blank" rel="noopener noreferrer">{src}</a></p>'
-        '</article>'
+        f'<p class="source"><a href="{url_esc}" target="_blank" rel="noopener noreferrer">{src_esc}</a></p>'
+        f'</article>'
     )
 
 
-def build_html(meta: dict, data: dict, is_draft: bool) -> str:
+def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
     issue_code = meta["issue_date_bj"]
     window_str = f'{meta["window_start_la"]} 至 {meta["window_end_la"]} ({meta["timezone"]})'
     draft_banner = (
-        '<div class="draft-banner">内部核验稿（部分站点未满5条，尚未正式对外发布）</div>'
+        '<div class="draft-banner">内部核验稿（本期有效新闻总量偏少，尚未正式覆盖首页）</div>'
         if is_draft
         else ""
     )
 
-    nav_links = ['<a href="#focus">重点追踪</a>']
+    nav_links = []
     sections_html = []
-
-    focus_cards = "".join(render_card(it) for it in data.get("focus_items", []))
-    sections_html.append(
-        f'<section id="focus" class="group">'
-        f'<h2 class="group-title">重点追踪</h2>'
-        f'{focus_cards or "<p class=empty>本期暂无已核实的重点追踪条目。</p>"}'
-        f'</section>'
-    )
+    card_idx = 0
 
     sec_map = {s["id"]: s for s in data.get("sections", [])}
     for sid, sname in OUTLET_ORDER:
         sec = sec_map.get(sid, {"id": sid, "name": sname, "items": []})
         items = sec.get("items", [])
         nav_links.append(f'<a href="#sec-{sid}">{html.escape(sname)} ({len(items)})</a>')
-        cards = "".join(render_card(it) for it in items)
+        cards_list = []
+        for it in items:
+            card_idx += 1
+            cards_list.append(render_card(it, card_idx))
+        cards = "".join(cards_list)
         sections_html.append(
             f'<section id="sec-{sid}" class="group">'
             f'<h2 class="group-title">{sid} {html.escape(sname)}</h2>'
             f'{cards or "<p class=empty>本期窗口内无可核实新闻。</p>"}'
             f'</section>'
         )
+
+    issue_code_js = json.dumps(issue_code, ensure_ascii=False)
+    live_url_js = json.dumps(live_url, ensure_ascii=False)
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -129,25 +122,47 @@ def build_html(meta: dict, data: dict, is_draft: bool) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>【科技】全球科技产业观察 {issue_code}</title>
 <style>
-  :root {{ --bg:#f6f7f9; --card:#ffffff; --text:#1f2329; --muted:#646a73; --accent:#0b57d0; --border:#e5e7eb; }}
+  :root {{ --bg:#f6f7f9; --card:#ffffff; --text:#1f2329; --muted:#646a73; --accent:#0b57d0; --border:#e5e7eb; --pick-bg:#f0f6ff; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }}
-  .wrap {{ max-width:760px; margin:0 auto; padding:16px 14px 40px; }}
-  header {{ background:linear-gradient(135deg,#0f2942,#1b4d7e); color:#fff; border-radius:12px; padding:18px 16px; margin-bottom:14px; }}
+  .wrap {{ max-width:760px; margin:0 auto; padding:16px 14px 96px; }}
+  header {{ background:linear-gradient(135deg,#0f2942,#1b4d7e); color:#fff; border-radius:12px; padding:18px 16px; margin-bottom:12px; }}
   header h1 {{ margin:0 0 6px; font-size:20px; letter-spacing:0.3px; }}
   .meta {{ font-size:12px; opacity:0.9; margin:0; }}
+  .tip {{ font-size:12.5px; color:#1e40af; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px 12px; margin-bottom:12px; }}
   .draft-banner {{ background:#fff3cd; color:#856404; border:1px solid #ffeeba; border-radius:8px; padding:10px 12px; font-size:13px; margin-bottom:12px; font-weight:600; }}
   .nav {{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px; }}
   .nav a {{ font-size:12px; color:#334155; background:#fff; border:1px solid var(--border); border-radius:999px; padding:4px 10px; text-decoration:none; }}
   .group {{ margin-bottom:22px; }}
   .group-title {{ font-size:16px; color:#0f2942; border-left:4px solid var(--accent); padding-left:10px; margin:0 0 10px; }}
-  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:10px; }}
-  .card-title {{ margin:0 0 6px; font-size:15px; line-height:1.45; }}
+  .card {{ background:var(--card); border:1.5px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:10px; cursor:pointer; transition:border-color .15s, background-color .15s; -webkit-tap-highlight-color:transparent; }}
+  .card.selected {{ border-color:var(--accent); background:var(--pick-bg); }}
+  .card-head {{ display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }}
+  .card-title {{ margin:0 0 6px; font-size:15px; line-height:1.45; flex:1; }}
+  .pick-btn {{ flex-shrink:0; width:24px; height:24px; border-radius:50%; border:1.5px solid #cbd5e1; background:#fff; color:#fff; font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; cursor:pointer; margin-top:1px; padding:0; }}
+  .card.selected .pick-btn {{ border-color:var(--accent); background:var(--accent); }}
   .bullet {{ margin:3px 0; font-size:13.5px; color:#374151; }}
   .source {{ margin:8px 0 0; font-size:12.5px; }}
   .source a {{ color:var(--accent); text-decoration:none; font-weight:500; }}
   .empty {{ font-size:13px; color:var(--muted); padding:8px 4px; }}
   footer {{ text-align:center; color:var(--muted); font-size:13px; margin-top:28px; padding-top:14px; border-top:1px solid var(--border); }}
+  .picker-bar {{ position:fixed; left:0; right:0; bottom:0; background:rgba(255,255,255,0.96); backdrop-filter:blur(8px); border-top:1px solid var(--border); padding:10px 14px calc(10px + env(safe-area-inset-bottom)); z-index:90; box-shadow:0 -4px 16px rgba(15,41,66,0.08); }}
+  .picker-inner {{ max-width:760px; margin:0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; }}
+  .picker-info {{ font-size:14px; font-weight:600; color:#0f2942; }}
+  .picker-actions {{ display:flex; gap:8px; }}
+  .btn {{ border:none; border-radius:8px; padding:9px 14px; font-size:14px; font-weight:600; cursor:pointer; }}
+  .btn-ghost {{ background:#f1f5f9; color:#334155; }}
+  .btn-primary {{ background:var(--accent); color:#fff; }}
+  .btn-primary:disabled {{ background:#94a3b8; cursor:not-allowed; }}
+  .modal-mask {{ position:fixed; inset:0; background:rgba(15,23,42,0.55); display:none; align-items:center; justify-content:center; padding:16px; z-index:100; }}
+  .modal-mask.open {{ display:flex; }}
+  .modal {{ width:100%; max-width:680px; background:#fff; border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:12px; max-height:85vh; }}
+  .modal-head {{ display:flex; align-items:center; justify-content:space-between; }}
+  .modal-title {{ margin:0; font-size:16px; color:#0f2942; }}
+  .modal-close {{ border:none; background:none; font-size:22px; color:#64748b; cursor:pointer; line-height:1; padding:4px 8px; }}
+  .modal-text {{ width:100%; min-height:280px; flex:1; border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13.5px; line-height:1.55; font-family:inherit; resize:vertical; color:var(--text); background:#f8fafc; }}
+  .modal-foot {{ display:flex; align-items:center; justify-content:space-between; gap:10px; }}
+  .copy-tip {{ font-size:13px; color:#15803d; font-weight:600; }}
 </style>
 </head>
 <body>
@@ -157,34 +172,145 @@ def build_html(meta: dict, data: dict, is_draft: bool) -> str:
     <p class="meta">覆盖区间：{html.escape(window_str)}</p>
   </header>
   {draft_banner}
+  <div class="tip">💡 直接点击任意新闻卡片即可勾选（点蓝色来源名打开原文），选好后点底部「生成文字版」一键复制发微信。</div>
   <nav class="nav">{"".join(nav_links)}</nav>
   {"".join(sections_html)}
   <footer>科技团队</footer>
 </div>
+
+<div class="picker-bar">
+  <div class="picker-inner">
+    <span class="picker-info" id="pickCount">已选 0 条</span>
+    <div class="picker-actions">
+      <button type="button" class="btn btn-ghost" onclick="clearSelection()">清空</button>
+      <button type="button" class="btn btn-primary" id="genBtn" disabled onclick="openModal()">生成文字版</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="modalMask" onclick="if(event.target===this) closeModal()">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 class="modal-title">微信文字版（可编辑后复制）</h3>
+      <button type="button" class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <textarea class="modal-text" id="outputText" spellcheck="false"></textarea>
+    <div class="modal-foot">
+      <span class="copy-tip" id="copyTip"></span>
+      <div class="picker-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
+        <button type="button" class="btn btn-primary" onclick="copyText()">一键复制</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const ISSUE_CODE = {issue_code_js};
+const PAGE_URL = {live_url_js} || window.location.href.split('#')[0];
+const selectedIds = [];
+
+function toggleCard(card, ev) {{
+  if (ev && ev.target && ev.target.closest('a')) return;
+  const id = card.getAttribute('data-id');
+  const idx = selectedIds.indexOf(id);
+  if (idx >= 0) {{
+    selectedIds.splice(idx, 1);
+  }} else {{
+    selectedIds.push(id);
+  }}
+  renderSelection();
+}}
+
+function clearSelection() {{
+  selectedIds.length = 0;
+  renderSelection();
+}}
+
+function renderSelection() {{
+  document.querySelectorAll('.card').forEach(card => {{
+    const id = card.getAttribute('data-id');
+    const idx = selectedIds.indexOf(id);
+    const btn = card.querySelector('.pick-btn');
+    if (idx >= 0) {{
+      card.classList.add('selected');
+      btn.textContent = String(idx + 1);
+    }} else {{
+      card.classList.remove('selected');
+      btn.textContent = '';
+    }}
+  }});
+  document.getElementById('pickCount').textContent = '已选 ' + selectedIds.length + ' 条';
+  document.getElementById('genBtn').disabled = selectedIds.length === 0;
+}}
+
+function buildWechatText() {{
+  const lines = ['【科技】全球科技产业观察 ' + ISSUE_CODE, ''];
+  selectedIds.forEach(id => {{
+    const card = document.querySelector('.card[data-id="' + id + '"]');
+    if (!card) return;
+    const title = card.getAttribute('data-title') || '';
+    let bullets = [];
+    try {{ bullets = JSON.parse(card.getAttribute('data-bullets') || '[]'); }} catch (e) {{}}
+    const url = card.getAttribute('data-url') || '';
+    lines.push('⭐' + title);
+    bullets.slice(0, 2).forEach(b => lines.push('• ' + b));
+    lines.push(url);
+    lines.push('');
+  }});
+  lines.push('科技团队');
+  lines.push(PAGE_URL);
+  return lines.join('\\n').trim();
+}}
+
+function openModal() {{
+  if (!selectedIds.length) return;
+  document.getElementById('outputText').value = buildWechatText();
+  document.getElementById('copyTip').textContent = '';
+  document.getElementById('modalMask').classList.add('open');
+}}
+
+function closeModal() {{
+  document.getElementById('modalMask').classList.remove('open');
+}}
+
+function copyText() {{
+  const ta = document.getElementById('outputText');
+  const tip = document.getElementById('copyTip');
+  const text = ta.value;
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(text).then(() => {{
+      tip.textContent = '✅ 已复制，可直接粘贴到微信';
+    }}).catch(() => fallbackCopy(ta, tip));
+  }} else {{
+    fallbackCopy(ta, tip);
+  }}
+}}
+
+function fallbackCopy(ta, tip) {{
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, ta.value.length);
+  try {{
+    const ok = document.execCommand('copy');
+    tip.textContent = ok ? '✅ 已复制，可直接粘贴到微信' : '请长按文本框全选复制';
+  }} catch (e) {{
+    tip.textContent = '请长按文本框全选复制';
+  }}
+}}
+</script>
 </body>
 </html>
 """
 
 
-def build_wechat_text(meta: dict, data: dict, live_url: str) -> str:
-    lines = [f"【科技】全球科技产业观察 {meta['issue_date_bj']}", ""]
-    for item in data.get("focus_items", []):
-        lines.append(f"⭐{item['title']}")
-        for b in item.get("bullets", [])[:2]:
-            lines.append(f"• {b.lstrip('• ').strip()}")
-        lines.append(item["url"])
-        lines.append("")
-    lines.append("科技团队")
-    lines.append(live_url)
-    return "\n".join(lines).strip() + "\n"
-
-
-def load_recent_focus_titles(
+def load_recent_titles(
     reports_dir: Path = Path("docs/reports"),
     exclude_iso: str = "",
     max_days: int = 3,
+    max_titles: int = 80,
 ) -> list[tuple[str, str]]:
-    """Read focus_items titles from the most recent N published HTML reports for cross-day dedup."""
+    """Read recent published headlines from the last N daily reports for cross-day dedup."""
     if not reports_dir.exists():
         return []
     report_files = sorted(
@@ -199,17 +325,16 @@ def load_recent_focus_titles(
             continue
         try:
             soup = BeautifulSoup(rp.read_text(encoding="utf-8"), "html.parser")
-            focus_sec = soup.find("section", id="focus")
-            if not focus_sec:
-                continue
             titles = []
-            for h3 in focus_sec.find_all("h3", class_="card-title"):
+            for h3 in soup.find_all("h3", class_="card-title"):
                 t = h3.get_text(" ", strip=True).lstrip("⭐ ").strip()
                 if t:
                     titles.append(t)
             if titles:
                 for t in titles:
                     recent.append((rp.stem, t))
+                    if len(recent) >= max_titles:
+                        return recent
                 counted_days += 1
         except Exception:
             continue
@@ -226,24 +351,24 @@ def main():
     candidates = json.loads(Path("data/candidates.json").read_text(encoding="utf-8"))
     rules = Path("rules/prompt_rules.md").read_text(encoding="utf-8")
 
-    issue_date_iso_hint = candidates.get("meta", {}).get("issue_date_la", "")
-    recent_focus = load_recent_focus_titles(Path("docs/reports"), exclude_iso=issue_date_iso_hint, max_days=3)
-    print(f"[generate_brief] Loaded {len(recent_focus)} recent focus titles (last 3 days) for cross-day dedup.")
+    meta = candidates["meta"]
+    issue_date_iso = meta["issue_date_la"]
+    recent_titles = load_recent_titles(Path("docs/reports"), exclude_iso=issue_date_iso, max_days=3, max_titles=80)
+    print(f"[generate_brief] Loaded {len(recent_titles)} recent titles (last 3 days) for cross-day dedup.")
 
-    recent_focus_block = ""
-    if recent_focus:
-        lines = [f"- [{d}] {t}" for d, t in recent_focus]
-        recent_focus_block = (
-            "【近 3 天已发过的重点追踪（跨天去重红线）】：\n"
-            "以下选题在最近 3 天的简报中已经入选过“重点追踪”。"
-            "除非本期出现实质性重大新进展（如新官方数据、新签约、财报披露或监管新裁决），否则严禁再次入选“重点追踪”：\n"
+    recent_block = ""
+    if recent_titles:
+        lines = [f"- [{d}] {t}" for d, t in recent_titles]
+        recent_block = (
+            "【近 3 天已发过的部分新闻（跨天去重提示）】：\n"
+            "以下选题在最近 3 天的简报中已经报道过，除非本期出现实质性重大新进展，否则请优先挑选新事件、避免旧闻重复占坑：\n"
             + "\n".join(lines)
             + "\n\n"
         )
 
     prompt = (
         f"{rules}\n\n"
-        f"{recent_focus_block}"
+        f"{recent_block}"
         f"重要补充要求：每条候选新闻都带有唯一编号 `cid`（如 `C001`）。你在输出 JSON 的每一条新闻中，必须原样填写对应的 `cid`，严禁修改或编造 `cid` 与链接。\n\n"
         f"以下是本期抓取到的候选新闻 JSON，请严格按规则筛选、核验、去重并输出 JSON：\n"
         f"{json.dumps(candidates, ensure_ascii=False)}"
@@ -266,6 +391,7 @@ def main():
                         response_mime_type="application/json",
                         response_schema=RESPONSE_SCHEMA,
                         temperature=0.1,
+                        max_output_tokens=32768,
                     ),
                 )
                 break
@@ -289,23 +415,14 @@ def main():
 
     result = json.loads(response.text)
 
-    # 用候选原始 cid 强还原真实 URL，彻底杜绝大模型复制长链接漏字/错字导致重定向无效
+    # 用候选原始 cid 强还原真实 URL，彻底杜绝大模型复制长链接漏字/错字
     cid_to_url = {}
     for o in candidates.get("outlets", []):
         for it in o.get("candidates", []):
             if it.get("cid") and it.get("url"):
                 cid_to_url[it["cid"]] = it["url"]
-    for it in candidates.get("theme_supplement", []):
-        if it.get("cid") and it.get("url"):
-            cid_to_url[it["cid"]] = it["url"]
 
     fixed_urls = 0
-    for it in result.get("focus_items", []):
-        real_u = cid_to_url.get(it.get("cid", ""))
-        if real_u:
-            if it.get("url") != real_u:
-                fixed_urls += 1
-            it["url"] = real_u
     for sec in result.get("sections", []):
         for it in sec.get("items", []):
             real_u = cid_to_url.get(it.get("cid", ""))
@@ -316,56 +433,48 @@ def main():
     if fixed_urls:
         print(f"[generate_brief] Restored {fixed_urls} exact URLs via cid mapping.")
 
-    meta = candidates["meta"]
-    issue_date_iso = meta["issue_date_la"]
-
     sec_map = {s["id"]: s for s in result.get("sections", [])}
     shortfalls = []
     counts = {}
+    total_items = 0
     for sid, sname in OUTLET_ORDER:
         cnt = len(sec_map.get(sid, {}).get("items", []))
         counts[f"{sid} {sname}"] = cnt
-        if cnt < 5:
-            shortfalls.append(f"{sid} {sname}: 仅 {cnt} 条")
+        total_items += cnt
+        if cnt < 10:
+            shortfalls.append(f"{sid} {sname}: {cnt} 条")
 
-    threshold_met = len(shortfalls) == 0
-    is_published = threshold_met
-
-
-    html_content = build_html(meta, result, is_draft=not is_published)
+    # 只要总条数 >= 50 即可发布正式网页，不因单个冷门媒体当天不足 10 条卡住发链
+    is_published = total_items >= 50
+    report_rel = f"reports/{issue_date_iso}.html"
+    live_url = f"{site_base}/{report_rel}" if is_published else ""
+    html_content = build_html(meta, result, is_draft=not is_published, live_url=live_url)
 
     if is_published:
         Path("docs/reports").mkdir(parents=True, exist_ok=True)
-        report_rel = f"reports/{issue_date_iso}.html"
         Path(f"docs/{report_rel}").write_text(html_content, encoding="utf-8")
         Path("docs/index.html").write_text(html_content, encoding="utf-8")
-        live_url = f"{site_base}/{report_rel}"
         html_path = f"docs/{report_rel}"
     else:
         html_path = f"data/{issue_date_iso}-internal.html"
         Path(html_path).write_text(html_content, encoding="utf-8")
-        live_url = ""
-
-    wechat_text = build_wechat_text(meta, result, live_url)
-    Path("data/wechat_text.txt").write_text(wechat_text, encoding="utf-8")
 
     status = {
         "issue_date_bj": meta["issue_date_bj"],
         "issue_date_la": issue_date_iso,
         "window": f"{meta['window_start_la']} ~ {meta['window_end_la']}",
-        "threshold_met": threshold_met,
         "published_to_homepage": is_published,
         "live_url": live_url,
+        "homepage_url": f"{site_base}/" if is_published else "",
         "html_path": html_path,
-        "focus_count": len(result.get("focus_items", [])),
+        "total_items": total_items,
         "outlet_counts": counts,
         "shortfalls": shortfalls,
-        "kouzhaoge_note": result.get("kouzhaoge_note", ""),
     }
     Path("data/latest_status.json").write_text(
         json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    print(f"[generate_brief] Done. threshold_met={threshold_met}, live_url={live_url}")
+    print(f"[generate_brief] Done. total_items={total_items}, published={is_published}, live_url={live_url}")
 
 
 if __name__ == "__main__":
