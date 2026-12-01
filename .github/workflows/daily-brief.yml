@@ -98,6 +98,7 @@ jobs:
         if: steps.guard.outputs.should_run == 'true'
         env:
           LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours }}
+          KOUZHAOGE_RSS_URL: ${{ secrets.KOUZHAOGE_RSS_URL }}
         run: python scripts/fetch_news.py
 
       - name: Step 2 - Verify & Generate HTML / WeChat Text (Gemini API)

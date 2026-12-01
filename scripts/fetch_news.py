@@ -27,6 +27,8 @@ except Exception:
 
 BLOCKED_DOMAINS = (
     "tomshardware.com",
+    "jiweipreview.laoyaoba.com",
+    "tech.tom.com",
     "mlq.ai",
     "fourweekmba.com",
     "shattered.io",
@@ -324,9 +326,78 @@ def fetch_feed(url: str):
         return [], str(exc)
 
 
-def fetch_kouzhaoge(when_days: int = 2) -> dict:
+def fetch_kouzhaoge(
+    when_days: int = 2,
+    lookback_hours: int = 24,
+    now_utc: datetime | None = None,
+) -> dict:
+    if now_utc is None:
+        now_utc = datetime.now(timezone.utc)
+
+    rss_url = os.getenv("KOUZHAOGE_RSS_URL", "").strip()
+    # 工作日取 36h（覆盖前晚公众号推送），周一取 72h
+    kzg_window_hours = 72 if lookback_hours >= 72 else max(lookback_hours, 36)
+    kzg_cutoff_utc = now_utc - timedelta(hours=kzg_window_hours)
+
+    # 最高优先级：微信公众号真实 RSS 源（如 WeWe-RSS / RSSHub）
+    if rss_url:
+        rss_result = {
+            "source_type": "wechat_rss",
+            "source_url": "KOUZHAOGE_RSS_URL",
+            "status": "ok",
+            "items": [],
+            "error": "",
+        }
+        try:
+            resp = requests.get(rss_url, headers=HEADERS, timeout=TIMEOUT)
+            resp.raise_for_status()
+            parsed = feedparser.parse(resp.content)
+            seen_titles = set()
+            for e in parsed.entries[:20]:
+                title = clean_html(e.get("title", ""), 180)
+                if not title or title in seen_titles:
+                    continue
+                pub_dt = parse_dt(e)
+                if pub_dt and pub_dt < kzg_cutoff_utc:
+                    continue
+                raw_body = ""
+                content_list = e.get("content")
+                if isinstance(content_list, list) and content_list:
+                    first_c = content_list[0]
+                    if isinstance(first_c, dict):
+                        raw_body = first_c.get("value", "") or ""
+                if not raw_body:
+                    raw_body = e.get("summary", "") or e.get("description", "") or ""
+                body_clean = clean_html(raw_body, 800)
+                link = clean_url(e.get("link", "").strip()) if e.get("link") else ""
+                seen_titles.add(title)
+                rss_result["items"].append({
+                    "title": title,
+                    "url": link,
+                    "published_utc": pub_dt.isoformat() if pub_dt else "",
+                    "summary": body_clean,
+                })
+                if len(rss_result["items"]) >= 12:
+                    break
+
+            if rss_result["items"]:
+                print(
+                    f"[fetch_news] Kouzhaoge (WeChat RSS): fetched {len(rss_result['items'])} articles "
+                    f"(window={kzg_window_hours}h)"
+                )
+                for it in rss_result["items"]:
+                    print(f"  - [Kouzhaoge] {it['title']} (summary_len={len(it['summary'])})")
+                return rss_result
+            print(
+                f"[fetch_news] Kouzhaoge (WeChat RSS): 0 articles in {kzg_window_hours}h window, "
+                "falling back to public sources..."
+            )
+        except Exception as exc:
+            print(f"[fetch_news] Kouzhaoge (WeChat RSS) failed: {exc}; falling back to public sources...")
+
+    # 公网兜底源（仅当 KOUZHAOGE_RSS_URL 未配置或抓取失败/为空时触发）
     url = "https://www.jintiankansha.me/column/PZ2qKVVGyT"
-    result = {"source_url": url, "status": "ok", "items": [], "error": ""}
+    result = {"source_type": "public_fallback", "source_url": url, "status": "ok", "items": [], "error": ""}
     seen_titles = set()
     try:
         resp = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
@@ -364,7 +435,11 @@ def fetch_kouzhaoge(when_days: int = 2) -> dict:
             if not resolved or it["title"] in seen_titles:
                 continue
             seen_titles.add(it["title"])
-            result["items"].append({"title": it["title"][:160], "url": resolved})
+            result["items"].append({
+                "title": it["title"][:160],
+                "url": resolved,
+                "summary": it.get("summary", "")[:500],
+            })
             if len(result["items"]) >= 15:
                 break
         if len(result["items"]) >= 15:
@@ -376,6 +451,13 @@ def fetch_kouzhaoge(when_days: int = 2) -> dict:
         result["status"] = "error"
     else:
         result["status"] = "empty"
+
+    print(
+        f"[fetch_news] Kouzhaoge (public fallback): fetched {len(result['items'])} articles "
+        f"(status={result['status']})"
+    )
+    for it in result["items"]:
+        print(f"  - [Kouzhaoge] {it['title']}")
     return result
 
 
@@ -407,7 +489,7 @@ def main():
             "lookback_hours": lookback_hours,
             "generated_utc": now_utc.isoformat(),
         },
-        "kouzhaoge": fetch_kouzhaoge(when_days=when_days),
+        "kouzhaoge": fetch_kouzhaoge(when_days=when_days, lookback_hours=lookback_hours, now_utc=now_utc),
         "outlets": [],
         "theme_supplement": [],
     }

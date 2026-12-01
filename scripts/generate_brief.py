@@ -1,8 +1,10 @@
 import html
 import json
 import os
+import re
 import time
 from pathlib import Path
+from bs4 import BeautifulSoup
 from google import genai
 from google.genai import types
 
@@ -177,6 +179,45 @@ def build_wechat_text(meta: dict, data: dict, live_url: str) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def load_recent_focus_titles(
+    reports_dir: Path = Path("docs/reports"),
+    exclude_iso: str = "",
+    max_days: int = 3,
+) -> list[tuple[str, str]]:
+    """Read focus_items titles from the most recent N published HTML reports for cross-day dedup."""
+    if not reports_dir.exists():
+        return []
+    report_files = sorted(
+        (p for p in reports_dir.glob("*.html") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.stem)),
+        key=lambda p: p.stem,
+        reverse=True,
+    )
+    recent: list[tuple[str, str]] = []
+    counted_days = 0
+    for rp in report_files:
+        if exclude_iso and rp.stem == exclude_iso:
+            continue
+        try:
+            soup = BeautifulSoup(rp.read_text(encoding="utf-8"), "html.parser")
+            focus_sec = soup.find("section", id="focus")
+            if not focus_sec:
+                continue
+            titles = []
+            for h3 in focus_sec.find_all("h3", class_="card-title"):
+                t = h3.get_text(" ", strip=True).lstrip("⭐ ").strip()
+                if t:
+                    titles.append(t)
+            if titles:
+                for t in titles:
+                    recent.append((rp.stem, t))
+                counted_days += 1
+        except Exception:
+            continue
+        if counted_days >= max_days:
+            break
+    return recent
+
+
 def main():
     api_key = os.environ["GEMINI_API_KEY"]
     model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -185,8 +226,24 @@ def main():
     candidates = json.loads(Path("data/candidates.json").read_text(encoding="utf-8"))
     rules = Path("rules/prompt_rules.md").read_text(encoding="utf-8")
 
+    issue_date_iso_hint = candidates.get("meta", {}).get("issue_date_la", "")
+    recent_focus = load_recent_focus_titles(Path("docs/reports"), exclude_iso=issue_date_iso_hint, max_days=3)
+    print(f"[generate_brief] Loaded {len(recent_focus)} recent focus titles (last 3 days) for cross-day dedup.")
+
+    recent_focus_block = ""
+    if recent_focus:
+        lines = [f"- [{d}] {t}" for d, t in recent_focus]
+        recent_focus_block = (
+            "【近 3 天已发过的重点追踪（跨天去重红线）】：\n"
+            "以下选题在最近 3 天的简报中已经入选过“重点追踪”。"
+            "除非本期出现实质性重大新进展（如新官方数据、新签约、财报披露或监管新裁决），否则严禁再次入选“重点追踪”：\n"
+            + "\n".join(lines)
+            + "\n\n"
+        )
+
     prompt = (
         f"{rules}\n\n"
+        f"{recent_focus_block}"
         f"重要补充要求：每条候选新闻都带有唯一编号 `cid`（如 `C001`）。你在输出 JSON 的每一条新闻中，必须原样填写对应的 `cid`，严禁修改或编造 `cid` 与链接。\n\n"
         f"以下是本期抓取到的候选新闻 JSON，请严格按规则筛选、核验、去重并输出 JSON：\n"
         f"{json.dumps(candidates, ensure_ascii=False)}"
