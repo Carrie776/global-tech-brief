@@ -417,7 +417,9 @@ def main():
 
     # 用候选原始 cid 强还原真实 URL，彻底杜绝大模型复制长链接漏字/错字
     cid_to_url = {}
+    outlet_candidates_map = {}
     for o in candidates.get("outlets", []):
+        outlet_candidates_map[o["id"]] = o.get("candidates", [])
         for it in o.get("candidates", []):
             if it.get("cid") and it.get("url"):
                 cid_to_url[it["cid"]] = it["url"]
@@ -433,7 +435,59 @@ def main():
     if fixed_urls:
         print(f"[generate_brief] Restored {fixed_urls} exact URLs via cid mapping.")
 
+    # 硬性兜底：若任意一家媒体输出不足 10 条，自动从该媒体未入选的高优候选中补足至 10 条
+    default_labels = {
+        "01": "Reuters",
+        "02": "Bloomberg",
+        "03": "Nikkei Asia",
+        "04": "Yahoo Finance",
+        "05": "Wccftech",
+        "06": "Economic Times",
+        "07": "爱集微",
+        "08": "IT之家",
+        "09": "新浪财经",
+        "10": "DIGITIMES",
+        "11": "TechNews",
+        "12": "经济日报",
+        "13": "工商时报",
+    }
     sec_map = {s["id"]: s for s in result.get("sections", [])}
+    normalized_sections = []
+    padded_total = 0
+    for sid, sname in OUTLET_ORDER:
+        sec = sec_map.get(sid, {"id": sid, "name": sname, "items": []})
+        items = sec.get("items", [])[:10]
+        used_urls = {it.get("url", "") for it in items}
+        used_cids = {it.get("cid", "") for it in items}
+        if len(items) < 10:
+            for cand in outlet_candidates_map.get(sid, []):
+                if len(items) >= 10:
+                    break
+                cu = cand.get("url", "")
+                ccid = cand.get("cid", "")
+                if not cu or cu in used_urls or ccid in used_cids:
+                    continue
+                summary_raw = re.sub(r"\s+", " ", (cand.get("summary") or cand.get("title") or "").strip())
+                bullet = summary_raw[:48].rstrip("，,、；;：:") + ("。" if len(summary_raw) > 48 else "")
+                items.append({
+                    "cid": ccid,
+                    "title": (cand.get("title") or "").strip(),
+                    "bullets": [bullet] if bullet else ["详见原文报道。"],
+                    "source_label": default_labels.get(sid, sname),
+                    "url": cu,
+                })
+                used_urls.add(cu)
+                used_cids.add(ccid)
+                padded_total += 1
+        sec["id"] = sid
+        sec["name"] = sname
+        sec["items"] = items
+        normalized_sections.append(sec)
+    result["sections"] = normalized_sections
+    if padded_total:
+        print(f"[generate_brief] Auto-backfilled {padded_total} items to guarantee 10 items per outlet.")
+
+    sec_map = {s["id"]: s for s in result["sections"]}
     shortfalls = []
     counts = {}
     total_items = 0

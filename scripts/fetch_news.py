@@ -199,9 +199,10 @@ OUTLETS = [
         "id": "03",
         "name": "Nikkei Asia 日经亚洲",
         "feeds": [
-            "https://asia.nikkei.com/rss/feed/nar",
-            "https://news.google.com/rss/search?q=site:asia.nikkei.com/Business/Tech+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:asia.nikkei.com/business/technology+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:asia.nikkei.com+(TSMC+OR+Samsung+OR+Hynix+OR+Kioxia+OR+Huawei+OR+Foxconn+OR+SMIC+OR+Apple)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:asia.nikkei.com+(AI+OR+chip+OR+semiconductor+OR+Nvidia+OR+tech+OR+robot+OR+data+center)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:asia.nikkei.com/business+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -211,6 +212,7 @@ OUTLETS = [
             "https://finance.yahoo.com/news/rssindex",
             "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Nvidia+OR+AMD+OR+Broadcom+OR+TSMC+OR+Micron+OR+Supermicro+OR+Dell)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Apple+OR+Microsoft+OR+Google+OR+Meta+OR+Amazon+OR+Coherent+OR+Lumentum)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(AI+OR+chip+OR+semiconductor+OR+cloud+OR+tech)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -219,6 +221,7 @@ OUTLETS = [
         "feeds": [
             "https://wccftech.com/feed/",
             "https://news.google.com/rss/search?q=site:wccftech.com+(Nvidia+OR+AMD+OR+Intel+OR+TSMC+OR+Apple+OR+Qualcomm+OR+Samsung+OR+HBM)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:wccftech.com+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -228,6 +231,7 @@ OUTLETS = [
             "https://economictimes.indiatimes.com/tech/rssfeeds/13357270.cms",
             "https://news.google.com/rss/search?q=site:economictimes.indiatimes.com/tech+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
             "https://news.google.com/rss/search?q=site:economictimes.indiatimes.com+(Nvidia+OR+Apple+OR+Foxconn+OR+Google+OR+Microsoft+OR+OpenAI+OR+semiconductor)+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
+            "https://news.google.com/rss/search?q=site:economictimes.indiatimes.com/tech/technology+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
         ],
     },
     {
@@ -387,7 +391,9 @@ def main():
     for outlet in OUTLETS:
         seen_urls = set()
         candidates = []
+        backfill_candidates = []
         errors = []
+        backfill_cutoff = cutoff_start_utc - timedelta(hours=24)
         for feed_url in outlet["feeds"]:
             eff_url = feed_url.replace("when:2d", f"when:{when_days}d")
             items, err = fetch_feed(eff_url)
@@ -396,20 +402,25 @@ def main():
             for item in items:
                 if item["url"] in seen_urls:
                     continue
+                item["kw_hits"] = keyword_hit_count(item)
+                seen_urls.add(item["url"])
                 if item["published_utc"]:
                     pub_dt = datetime.fromisoformat(item["published_utc"])
                     if pub_dt < (cutoff_start_utc - timedelta(hours=2)):
+                        if pub_dt >= backfill_cutoff:
+                            backfill_candidates.append(item)
                         continue
-                item["kw_hits"] = keyword_hit_count(item)
-                seen_urls.add(item["url"])
                 candidates.append(item)
             time.sleep(0.25)
 
-        # 优先排布命中重点公司/赛道关键词的候选，其次按发布时间倒序；每家保留最多 25 条供大模型挑 10 条
-        candidates.sort(
-            key=lambda x: (1 if x.get("kw_hits", 0) > 0 else 0, x.get("kw_hits", 0), x.get("published_utc", "")),
-            reverse=True,
-        )
+        # 优先排布命中重点公司/赛道关键词的候选，其次按发布时间倒序
+        sort_key = lambda x: (1 if x.get("kw_hits", 0) > 0 else 0, x.get("kw_hits", 0), x.get("published_utc", ""))
+        candidates.sort(key=sort_key, reverse=True)
+        # 若严格窗口内候选不足 18 条，用前 24 小时内的次新候选补齐至 18 条，确保大模型稳稳选满 10 条
+        if len(candidates) < 18 and backfill_candidates:
+            backfill_candidates.sort(key=sort_key, reverse=True)
+            need = 18 - len(candidates)
+            candidates.extend(backfill_candidates[:need])
         top_cands = candidates[:25]
         output["outlets"].append({
             "id": outlet["id"],
