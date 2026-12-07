@@ -121,10 +121,9 @@ jobs:
             git push
           fi
 
-      - name: Step 4 - Send WeChat Text & URL to Gmail
+      - name: Step 4 - Upload Word (.docx) to Google Drive (每日观察)
         if: steps.guard.outputs.should_run == 'true'
         env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER }}
-          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
-          GMAIL_TO: ${{ secrets.GMAIL_TO }}
-        run: python scripts/send_email.py
+          GDRIVE_WEBHOOK_URL: ${{ secrets.GDRIVE_WEBHOOK_URL }}
+          GDRIVE_WEBHOOK_SECRET: ${{ secrets.GDRIVE_WEBHOOK_SECRET }}
+        run: python scripts/upload_gdrive.py

@@ -5,6 +5,8 @@ import re
 import time
 from pathlib import Path
 from bs4 import BeautifulSoup
+from docx import Document
+from docx.shared import Pt, RGBColor
 from google import genai
 from google.genai import types
 
@@ -304,6 +306,96 @@ function fallbackCopy(ta, tip) {{
 """
 
 
+def build_docx(
+    meta: dict,
+    data: dict,
+    homepage_url: str,
+    live_url: str,
+    out_path: Path,
+) -> None:
+    """Generate a clean Word (.docx) report containing all 13 outlets x 10 items + online picker link at the end."""
+    doc = Document()
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Microsoft YaHei"
+    normal_style.font.size = Pt(10.5)
+
+    issue_code = meta["issue_date_bj"]
+    window_str = f'{meta["window_start_la"]} 至 {meta["window_end_la"]} ({meta["timezone"]})'
+
+    title_h = doc.add_heading(f"【科技】全球科技产业观察 {issue_code}", level=0)
+    for run in title_h.runs:
+        run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
+
+    sec_map = {s["id"]: s for s in data.get("sections", [])}
+    total_cnt = sum(len(sec_map.get(sid, {}).get("items", [])) for sid, _ in OUTLET_ORDER)
+
+    meta_p = doc.add_paragraph()
+    meta_run = meta_p.add_run(f"覆盖区间：{window_str}  |  共收录 {total_cnt} 条新闻")
+    meta_run.font.size = Pt(9.5)
+    meta_run.font.color.rgb = RGBColor(0x64, 0x6A, 0x73)
+
+    for sid, sname in OUTLET_ORDER:
+        sec = sec_map.get(sid, {"id": sid, "name": sname, "items": []})
+        items = sec.get("items", [])
+        h = doc.add_heading(f"{sid} {sname}（{len(items)} 条）", level=1)
+        for run in h.runs:
+            run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
+
+        if not items:
+            p = doc.add_paragraph("本期窗口内无可核实新闻。")
+            p.runs[0].font.color.rgb = RGBColor(0x64, 0x6A, 0x73)
+            continue
+
+        for idx, it in enumerate(items, 1):
+            p_title = doc.add_paragraph()
+            p_title.paragraph_format.space_before = Pt(4)
+            p_title.paragraph_format.space_after = Pt(1)
+            r_title = p_title.add_run(f"{idx}. ⭐ {it.get('title', '').strip()}")
+            r_title.bold = True
+            r_title.font.size = Pt(10.5)
+
+            for b in it.get("bullets", [])[:2]:
+                clean_b = b.lstrip("• ").strip()
+                if clean_b:
+                    p_b = doc.add_paragraph()
+                    p_b.paragraph_format.left_indent = Pt(14)
+                    p_b.paragraph_format.space_before = Pt(0)
+                    p_b.paragraph_format.space_after = Pt(1)
+                    r_b = p_b.add_run(f"• {clean_b}")
+                    r_b.font.size = Pt(9.5)
+                    r_b.font.color.rgb = RGBColor(0x37, 0x41, 0x51)
+
+            src_label = (it.get("source_label") or "").strip()
+            url_str = (it.get("url") or "").strip()
+            p_src = doc.add_paragraph()
+            p_src.paragraph_format.left_indent = Pt(14)
+            p_src.paragraph_format.space_before = Pt(0)
+            p_src.paragraph_format.space_after = Pt(4)
+            r_src = p_src.add_run(f"来源：{src_label}  |  {url_str}")
+            r_src.font.size = Pt(8.5)
+            r_src.font.color.rgb = RGBColor(0x0B, 0x57, 0xD0)
+
+    # 末尾附上在线选稿网页链接
+    end_h = doc.add_heading("在线选稿网页", level=1)
+    for run in end_h.runs:
+        run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
+
+    p_home = doc.add_paragraph()
+    r_home_lbl = p_home.add_run("最新选稿首页（支持勾选新闻一键生成微信文字版）：")
+    r_home_lbl.bold = True
+    r_home_url = p_home.add_run(homepage_url or "https://carrie776.github.io/global-tech-brief/")
+    r_home_url.font.color.rgb = RGBColor(0x0B, 0x57, 0xD0)
+
+    if live_url and live_url.rstrip("/") != (homepage_url or "").rstrip("/"):
+        p_live = doc.add_paragraph()
+        p_live.add_run("本期归档链接：")
+        r_live = p_live.add_run(live_url)
+        r_live.font.color.rgb = RGBColor(0x0B, 0x57, 0xD0)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(out_path))
+
+
 def load_recent_titles(
     reports_dir: Path = Path("docs/reports"),
     exclude_iso: str = "",
@@ -502,6 +594,7 @@ def main():
     is_published = total_items >= 50
     report_rel = f"reports/{issue_date_iso}.html"
     live_url = f"{site_base}/{report_rel}" if is_published else ""
+    homepage_url = f"{site_base}/" if site_base else "https://carrie776.github.io/global-tech-brief/"
     html_content = build_html(meta, result, is_draft=not is_published, live_url=live_url)
 
     if is_published:
@@ -513,14 +606,21 @@ def main():
         html_path = f"data/{issue_date_iso}-internal.html"
         Path(html_path).write_text(html_content, encoding="utf-8")
 
+    # 生成完整 Word (.docx) 报告：含全部 13 家媒体 × 10 条新闻 + 末尾在线选稿网页链接
+    docx_filename = f"全球科技产业观察_{meta['issue_date_bj']}.docx"
+    docx_path = Path("data") / docx_filename
+    build_docx(meta, result, homepage_url=homepage_url, live_url=live_url, out_path=docx_path)
+
     status = {
         "issue_date_bj": meta["issue_date_bj"],
         "issue_date_la": issue_date_iso,
         "window": f"{meta['window_start_la']} ~ {meta['window_end_la']}",
         "published_to_homepage": is_published,
         "live_url": live_url,
-        "homepage_url": f"{site_base}/" if is_published else "",
+        "homepage_url": homepage_url,
         "html_path": html_path,
+        "docx_path": str(docx_path),
+        "docx_filename": docx_filename,
         "total_items": total_items,
         "outlet_counts": counts,
         "shortfalls": shortfalls,
@@ -528,7 +628,7 @@ def main():
     Path("data/latest_status.json").write_text(
         json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    print(f"[generate_brief] Done. total_items={total_items}, published={is_published}, live_url={live_url}")
+    print(f"[generate_brief] Done. total_items={total_items}, published={is_published}, docx={docx_path}")
 
 
 if __name__ == "__main__":
