@@ -1,4 +1,4 @@
-import html
+﻿import html
 import json
 import os
 import re
@@ -98,7 +98,7 @@ def render_card(item: dict, card_idx: int, section_id: str = "") -> str:
         f'<article class="card" data-id="{card_idx}" data-section="{html.escape(section_id)}" data-title="{title_esc}" '
         f'data-bullets="{bullets_json}" data-url="{url_esc}" onclick="toggleCard(this, event)">'
         f'<div class="card-head">'
-        f'<h3 class="card-title">⭐{title_esc}</h3>'
+        f'<h3 class="card-title">{"⭕" if section_id == COMPANY_SECTION[0] else "⭐"}{title_esc}</h3>'
         f'<button type="button" class="pick-btn" aria-label="勾选此新闻"></button>'
         f'</div>'
         f'{bullets_html}'
@@ -287,22 +287,22 @@ function buildWechatText() {{
       mediaCards.push(card);
     }}
   }});
-  const appendCard = (card) => {{
+  const appendCard = (card, mark) => {{
     const title = card.getAttribute('data-title') || '';
     let bullets = [];
     try {{ bullets = JSON.parse(card.getAttribute('data-bullets') || '[]'); }} catch (e) {{}}
     const url = card.getAttribute('data-url') || '';
-    lines.push('⭐' + title);
+    lines.push(mark + title);
     bullets.slice(0, 2).forEach(b => lines.push('• ' + b));
     lines.push(url);
     lines.push('');
   }};
-  mediaCards.forEach(appendCard);
+  mediaCards.forEach(c => appendCard(c, '⭐'));
   lines.push('建银国际科技团队');
   if (companyCards.length) {{
     lines.push('');
     lines.push('');
-    companyCards.forEach(appendCard);
+    companyCards.forEach(c => appendCard(c, '⭕'));
   }}
   return lines.join('\\n').trim();
 }}
@@ -394,7 +394,7 @@ def build_docx(
             p_title = doc.add_paragraph()
             p_title.paragraph_format.space_before = Pt(4)
             p_title.paragraph_format.space_after = Pt(1)
-            r_title = p_title.add_run(f"{idx}. ⭐ {it.get('title', '').strip()}")
+            r_title = p_title.add_run(f"{idx}. {'⭕' if sid == COMPANY_SECTION[0] else '⭐'} {it.get('title', '').strip()}")
             r_title.bold = True
             r_title.font.size = Pt(10.5)
 
