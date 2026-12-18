@@ -1,12 +1,9 @@
-import concurrent.futures
 import html
 import json
 import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote
-import requests
 from bs4 import BeautifulSoup
 from docx import Document
 from docx.shared import Pt, RGBColor
@@ -62,64 +59,21 @@ RESPONSE_SCHEMA = {
 }
 
 
-def shorten_url(url: str) -> str:
-    """Shorten long article URLs via TinyURL (with is.gd fallback); keep short URLs untouched."""
-    u = (url or "").strip()
-    if not u or len(u) <= 40 or not u.startswith("http"):
-        return u
-    encoded = quote(u, safe="")
-    try:
-        r = requests.get(f"https://tinyurl.com/api-create.php?url={encoded}", timeout=8)
-        if r.status_code == 200 and r.text.strip().startswith("https://tinyurl.com/"):
-            return r.text.strip()
-    except Exception:
-        pass
-    try:
-        r = requests.get(f"https://is.gd/create.php?format=simple&url={encoded}", timeout=8)
-        if r.status_code == 200 and r.text.strip().startswith("https://is.gd/"):
-            return r.text.strip()
-    except Exception:
-        pass
-    return u
-
-
-def shorten_all_items(result: dict) -> int:
-    """Batch-shorten URLs for all selected items in parallel and attach short_url."""
-    items = []
-    for sec in result.get("sections", []):
-        for it in sec.get("items", []):
-            items.append(it)
-    if not items:
-        return 0
-    raw_urls = [it.get("url", "") for it in items]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        short_urls = list(pool.map(shorten_url, raw_urls))
-    shortened = 0
-    for it, raw_u, sh_u in zip(items, raw_urls, short_urls):
-        it["short_url"] = sh_u
-        if sh_u != raw_u:
-            shortened += 1
-    return shortened
-
-
 def render_card(item: dict, card_idx: int) -> str:
     raw_title = item["title"].strip()
     clean_bullets = [b.lstrip("• ").strip() for b in item.get("bullets", [])[:2] if b.strip()]
     raw_url = item["url"].strip()
-    short_url = (item.get("short_url") or raw_url).strip()
     raw_src = item["source_label"].strip()
 
     title_esc = html.escape(raw_title)
     bullets_html = "".join(f'<p class="bullet">• {html.escape(b)}</p>' for b in clean_bullets)
     src_esc = html.escape(raw_src)
     url_esc = html.escape(raw_url, quote=True)
-    short_url_esc = html.escape(short_url, quote=True)
     bullets_json = html.escape(json.dumps(clean_bullets, ensure_ascii=False), quote=True)
 
     return (
         f'<article class="card" data-id="{card_idx}" data-title="{title_esc}" '
-        f'data-bullets="{bullets_json}" data-url="{url_esc}" data-short-url="{short_url_esc}" '
-        f'data-source="{src_esc}" onclick="toggleCard(this, event)">'
+        f'data-bullets="{bullets_json}" data-url="{url_esc}" onclick="toggleCard(this, event)">'
         f'<div class="card-head">'
         f'<h3 class="card-title">⭐{title_esc}</h3>'
         f'<button type="button" class="pick-btn" aria-label="勾选此新闻"></button>'
@@ -161,7 +115,6 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
         )
 
     issue_code_js = json.dumps(issue_code, ensure_ascii=False)
-    window_str_js = json.dumps(window_str, ensure_ascii=False)
     live_url_js = json.dumps(live_url, ensure_ascii=False)
 
     return f"""<!DOCTYPE html>
@@ -209,11 +162,7 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
   .modal-head {{ display:flex; align-items:center; justify-content:space-between; }}
   .modal-title {{ margin:0; font-size:16px; color:#0f2942; }}
   .modal-close {{ border:none; background:none; font-size:22px; color:#64748b; cursor:pointer; line-height:1; padding:4px 8px; }}
-  .tabs {{ display:flex; gap:6px; border-bottom:1px solid var(--border); padding-bottom:8px; }}
-  .tab-btn {{ border:1px solid var(--border); background:#f8fafc; color:#475569; border-radius:8px; padding:6px 12px; font-size:13px; font-weight:600; cursor:pointer; }}
-  .tab-btn.active {{ background:#0f2942; color:#fff; border-color:#0f2942; }}
   .modal-text {{ width:100%; min-height:280px; flex:1; border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13.5px; line-height:1.55; font-family:inherit; resize:vertical; color:var(--text); background:#f8fafc; }}
-  .email-preview {{ width:100%; min-height:280px; max-height:52vh; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:12px; background:#f6f7f9; display:none; }}
   .modal-foot {{ display:flex; align-items:center; justify-content:space-between; gap:10px; }}
   .copy-tip {{ font-size:13px; color:#15803d; font-weight:600; }}
 </style>
@@ -225,7 +174,7 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
     <p class="meta">覆盖区间：{html.escape(window_str)}</p>
   </header>
   {draft_banner}
-  <div class="tip">💡 直接点击任意新闻卡片即可勾选（点蓝色来源名打开原文），选好后底部一键生成「微信文字版」或「精美邮件版」（直接粘贴进 Outlook / Gmail）。</div>
+  <div class="tip">💡 直接点击任意新闻卡片即可勾选（点蓝色来源名打开原文），选好后点底部「生成文字版」一键复制发微信。</div>
   <nav class="nav">{"".join(nav_links)}</nav>
   {"".join(sections_html)}
   <footer>科技团队</footer>
@@ -236,8 +185,7 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
     <span class="picker-info" id="pickCount">已选 0 条</span>
     <div class="picker-actions">
       <button type="button" class="btn btn-ghost" onclick="clearSelection()">清空</button>
-      <button type="button" class="btn btn-primary" id="genBtn" disabled onclick="openModal('wechat')">微信版</button>
-      <button type="button" class="btn btn-primary" id="mailBtn" disabled style="background:#0f2942" onclick="openModal('email')">精美邮件版</button>
+      <button type="button" class="btn btn-primary" id="genBtn" disabled onclick="openModal()">生成文字版</button>
     </div>
   </div>
 </div>
@@ -245,20 +193,15 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
 <div class="modal-mask" id="modalMask" onclick="if(event.target===this) closeModal()">
   <div class="modal">
     <div class="modal-head">
-      <h3 class="modal-title" id="modalTitle">导出已选新闻</h3>
+      <h3 class="modal-title">微信文字版（可编辑后复制）</h3>
       <button type="button" class="modal-close" onclick="closeModal()">×</button>
     </div>
-    <div class="tabs">
-      <button type="button" class="tab-btn active" id="tabWechat" onclick="switchTab('wechat')">微信文字版（短链）</button>
-      <button type="button" class="tab-btn" id="tabEmail" onclick="switchTab('email')">精美邮件版（富文本卡片）</button>
-    </div>
     <textarea class="modal-text" id="outputText" spellcheck="false"></textarea>
-    <div class="email-preview" id="emailPreview"></div>
     <div class="modal-foot">
       <span class="copy-tip" id="copyTip"></span>
       <div class="picker-actions">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
-        <button type="button" class="btn btn-primary" id="copyBtn" onclick="copyCurrent()">一键复制</button>
+        <button type="button" class="btn btn-primary" onclick="copyText()">一键复制</button>
       </div>
     </div>
   </div>
@@ -266,14 +209,8 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
 
 <script>
 const ISSUE_CODE = {issue_code_js};
-const WINDOW_STR = {window_str_js};
 const PAGE_URL = {live_url_js} || window.location.href.split('#')[0];
 const selectedIds = [];
-let currentMode = 'wechat';
-
-function escHtml(s) {{
-  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}}
 
 function toggleCard(card, ev) {{
   if (ev && ev.target && ev.target.closest('a')) return;
@@ -306,112 +243,36 @@ function renderSelection() {{
     }}
   }});
   document.getElementById('pickCount').textContent = '已选 ' + selectedIds.length + ' 条';
-  const empty = selectedIds.length === 0;
-  document.getElementById('genBtn').disabled = empty;
-  document.getElementById('mailBtn').disabled = empty;
-}}
-
-function getSelectedItems() {{
-  const items = [];
-  selectedIds.forEach(id => {{
-    const card = document.querySelector('.card[data-id="' + id + '"]');
-    if (!card) return;
-    let bullets = [];
-    try {{ bullets = JSON.parse(card.getAttribute('data-bullets') || '[]'); }} catch (e) {{}}
-    items.push({{
-      title: card.getAttribute('data-title') || '',
-      bullets: bullets.slice(0, 2),
-      url: card.getAttribute('data-url') || '',
-      shortUrl: card.getAttribute('data-short-url') || card.getAttribute('data-url') || '',
-      source: card.getAttribute('data-source') || '阅读原文',
-    }});
-  }});
-  return items;
+  document.getElementById('genBtn').disabled = selectedIds.length === 0;
 }}
 
 function buildWechatText() {{
   const lines = ['【建银国际科技】全球科技产业观察 ' + ISSUE_CODE, ''];
-  getSelectedItems().forEach(it => {{
-    lines.push('⭐' + it.title);
-    it.bullets.forEach(b => lines.push('• ' + b));
-    lines.push(it.shortUrl);
+  selectedIds.forEach(id => {{
+    const card = document.querySelector('.card[data-id="' + id + '"]');
+    if (!card) return;
+    const title = card.getAttribute('data-title') || '';
+    let bullets = [];
+    try {{ bullets = JSON.parse(card.getAttribute('data-bullets') || '[]'); }} catch (e) {{}}
+    const url = card.getAttribute('data-url') || '';
+    lines.push('⭐' + title);
+    bullets.slice(0, 2).forEach(b => lines.push('• ' + b));
+    lines.push(url);
     lines.push('');
   }});
   lines.push('建银国际科技团队');
   return lines.join('\\n').trim();
 }}
 
-function buildEmailHtml() {{
-  const items = getSelectedItems();
-  let cardsHtml = '';
-  items.forEach(it => {{
-    let bHtml = '';
-    it.bullets.forEach(b => {{
-      bHtml += '<p style="margin:4px 0 0 0;font-size:13.5px;line-height:1.55;color:#374151;">• ' + escHtml(b) + '</p>';
-    }});
-    cardsHtml +=
-      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:10px;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:10px;">' +
-        '<tr><td style="padding:12px 14px;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;">' +
-          '<p style="margin:0 0 5px 0;font-size:15px;font-weight:700;line-height:1.45;color:#1f2329;">⭐ ' + escHtml(it.title) + '</p>' +
-          bHtml +
-          '<p style="margin:8px 0 0 0;font-size:12.5px;">' +
-            '<a href="' + escHtml(it.url) + '" target="_blank" style="color:#0b57d0;text-decoration:none;font-weight:600;">' + escHtml(it.source) + ' &rarr;</a>' +
-          '</p>' +
-        '</td></tr>' +
-      '</table>';
-  }});
-
-  return (
-    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f6f7f9;padding:16px 10px;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;">' +
-      '<tr><td align="center">' +
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:680px;">' +
-          '<tr><td style="background-color:#0f2942;background:linear-gradient(135deg,#0f2942,#1b4d7e);color:#ffffff;border-radius:12px;padding:18px 20px;">' +
-            '<h1 style="margin:0 0 6px 0;font-size:20px;line-height:1.3;color:#ffffff;letter-spacing:0.3px;">【建银国际科技】全球科技产业观察 ' + escHtml(ISSUE_CODE) + '</h1>' +
-            '<p style="margin:0;font-size:12px;color:#dbeafe;">覆盖区间：' + escHtml(WINDOW_STR) + ' · 精选 ' + items.length + ' 条</p>' +
-          '</td></tr>' +
-          '<tr><td style="height:12px;"></td></tr>' +
-          '<tr><td>' + cardsHtml + '</td></tr>' +
-          '<tr><td style="padding:14px 4px 4px 4px;text-align:center;font-size:13px;color:#646a73;border-top:1px solid #e5e7eb;">' +
-            '建银国际科技团队' +
-          '</td></tr>' +
-        '</table>' +
-      '</td></tr>' +
-    '</table>'
-  );
-}}
-
-function switchTab(mode) {{
-  currentMode = mode;
-  document.getElementById('copyTip').textContent = '';
-  const isWechat = mode === 'wechat';
-  document.getElementById('tabWechat').classList.toggle('active', isWechat);
-  document.getElementById('tabEmail').classList.toggle('active', !isWechat);
-  document.getElementById('outputText').style.display = isWechat ? 'block' : 'none';
-  document.getElementById('emailPreview').style.display = isWechat ? 'none' : 'block';
-  document.getElementById('copyBtn').textContent = isWechat ? '一键复制微信版' : '一键复制精美邮件版';
-  if (isWechat) {{
-    document.getElementById('outputText').value = buildWechatText();
-  }} else {{
-    document.getElementById('emailPreview').innerHTML = buildEmailHtml();
-  }}
-}}
-
-function openModal(mode) {{
+function openModal() {{
   if (!selectedIds.length) return;
-  switchTab(mode || 'wechat');
+  document.getElementById('outputText').value = buildWechatText();
+  document.getElementById('copyTip').textContent = '';
   document.getElementById('modalMask').classList.add('open');
 }}
 
 function closeModal() {{
   document.getElementById('modalMask').classList.remove('open');
-}}
-
-function copyCurrent() {{
-  if (currentMode === 'wechat') {{
-    copyText();
-  }} else {{
-    copyRichEmail();
-  }}
 }}
 
 function copyText() {{
@@ -420,43 +281,10 @@ function copyText() {{
   const text = ta.value;
   if (navigator.clipboard && navigator.clipboard.writeText) {{
     navigator.clipboard.writeText(text).then(() => {{
-      tip.textContent = '✅ 已复制微信文字版';
+      tip.textContent = '✅ 已复制，可直接粘贴到微信';
     }}).catch(() => fallbackCopy(ta, tip));
   }} else {{
     fallbackCopy(ta, tip);
-  }}
-}}
-
-function copyRichEmail() {{
-  const tip = document.getElementById('copyTip');
-  const htmlStr = buildEmailHtml();
-  const plainStr = buildWechatText();
-  if (navigator.clipboard && window.ClipboardItem) {{
-    const item = new ClipboardItem({{
-      'text/html': new Blob([htmlStr], {{ type: 'text/html' }}),
-      'text/plain': new Blob([plainStr], {{ type: 'text/plain' }}),
-    }});
-    navigator.clipboard.write([item]).then(() => {{
-      tip.textContent = '✅ 已复制精美邮件版，直接 Ctrl+V 粘贴进 Outlook / Gmail';
-    }}).catch(() => fallbackCopyDom(tip));
-  }} else {{
-    fallbackCopyDom(tip);
-  }}
-}}
-
-function fallbackCopyDom(tip) {{
-  const box = document.getElementById('emailPreview');
-  const range = document.createRange();
-  range.selectNodeContents(box);
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
-  try {{
-    const ok = document.execCommand('copy');
-    sel.removeAllRanges();
-    tip.textContent = ok ? '✅ 已复制精美邮件版，直接粘贴进邮件正文' : '请手动全选预览区复制';
-  }} catch (e) {{
-    tip.textContent = '请手动全选预览区复制';
   }}
 }}
 
@@ -466,7 +294,7 @@ function fallbackCopy(ta, tip) {{
   ta.setSelectionRange(0, ta.value.length);
   try {{
     const ok = document.execCommand('copy');
-    tip.textContent = ok ? '✅ 已复制微信文字版' : '请长按文本框全选复制';
+    tip.textContent = ok ? '✅ 已复制，可直接粘贴到微信' : '请长按文本框全选复制';
   }} catch (e) {{
     tip.textContent = '请长按文本框全选复制';
   }}
@@ -537,7 +365,7 @@ def build_docx(
                     r_b.font.color.rgb = RGBColor(0x37, 0x41, 0x51)
 
             src_label = (it.get("source_label") or "").strip()
-            url_str = (it.get("short_url") or it.get("url") or "").strip()
+            url_str = (it.get("url") or "").strip()
             p_src = doc.add_paragraph()
             p_src.paragraph_format.left_indent = Pt(14)
             p_src.paragraph_format.space_before = Pt(0)
@@ -749,9 +577,6 @@ def main():
     result["sections"] = normalized_sections
     if padded_total:
         print(f"[generate_brief] Auto-backfilled {padded_total} items to guarantee 10 items per outlet.")
-
-    shortened_cnt = shorten_all_items(result)
-    print(f"[generate_brief] Shortened {shortened_cnt} long article URLs via TinyURL.")
 
     sec_map = {s["id"]: s for s in result["sections"]}
     shortfalls = []
