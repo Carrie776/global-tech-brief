@@ -10,6 +10,8 @@ from docx.shared import Pt, RGBColor
 from google import genai
 from google.genai import types
 
+COMPANY_SECTION = ("00", "公司新闻（上市公司公告与新闻稿）")
+
 OUTLET_ORDER = [
     ("01", "Reuters 路透社"),
     ("02", "Bloomberg 彭博"),
@@ -25,6 +27,27 @@ OUTLET_ORDER = [
     ("12", "经济日报（台湾）"),
     ("13", "工商时报（台湾）"),
 ]
+
+COMPANY_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "items": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "cid": {"type": "STRING"},
+                    "title": {"type": "STRING"},
+                    "bullets": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "source_label": {"type": "STRING"},
+                    "url": {"type": "STRING"},
+                },
+                "required": ["cid", "title", "bullets", "source_label", "url"],
+            },
+        },
+    },
+    "required": ["items"],
+}
 
 RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -98,19 +121,23 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
     card_idx = 0
 
     sec_map = {s["id"]: s for s in data.get("sections", [])}
-    for sid, sname in OUTLET_ORDER:
+    all_sections = [COMPANY_SECTION] + list(OUTLET_ORDER)
+    for sid, sname in all_sections:
         sec = sec_map.get(sid, {"id": sid, "name": sname, "items": []})
         items = sec.get("items", [])
-        nav_links.append(f'<a href="#sec-{sid}">{html.escape(sname)} ({len(items)})</a>')
+        nav_label = "公司新闻" if sid == "00" else sname
+        nav_style = ' style="background:#003366;color:#fff;border-color:#003366;"' if sid == "00" else ""
+        nav_links.append(f'<a href="#sec-{sid}"{nav_style}>{html.escape(nav_label)} ({len(items)})</a>')
         cards_list = []
         for it in items:
             card_idx += 1
             cards_list.append(render_card(it, card_idx))
         cards = "".join(cards_list)
+        empty_msg = "本期窗口内暂无重要上市公司公告或新闻稿。" if sid == "00" else "本期窗口内无可核实新闻。"
         sections_html.append(
             f'<section id="sec-{sid}" class="group">'
             f'<h2 class="group-title">{sid} {html.escape(sname)}</h2>'
-            f'{cards or "<p class=empty>本期窗口内无可核实新闻。</p>"}'
+            f'{cards or f"<p class=empty>{empty_msg}</p>"}'
             f'</section>'
         )
 
@@ -326,14 +353,15 @@ def build_docx(
         run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
 
     sec_map = {s["id"]: s for s in data.get("sections", [])}
-    total_cnt = sum(len(sec_map.get(sid, {}).get("items", [])) for sid, _ in OUTLET_ORDER)
+    all_sections = [COMPANY_SECTION] + list(OUTLET_ORDER)
+    total_cnt = sum(len(sec_map.get(sid, {}).get("items", [])) for sid, _ in all_sections)
 
     meta_p = doc.add_paragraph()
-    meta_run = meta_p.add_run(f"覆盖区间：{window_str}  |  共收录 {total_cnt} 条新闻")
+    meta_run = meta_p.add_run(f"覆盖区间：{window_str}  |  共收录 {total_cnt} 条新闻与公告")
     meta_run.font.size = Pt(9.5)
     meta_run.font.color.rgb = RGBColor(0x64, 0x6A, 0x73)
 
-    for sid, sname in OUTLET_ORDER:
+    for sid, sname in all_sections:
         sec = sec_map.get(sid, {"id": sid, "name": sname, "items": []})
         items = sec.get("items", [])
         h = doc.add_heading(f"{sid} {sname}（{len(items)} 条）", level=1)
@@ -341,7 +369,8 @@ def build_docx(
             run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
 
         if not items:
-            p = doc.add_paragraph("本期窗口内无可核实新闻。")
+            empty_msg = "本期窗口内暂无重要上市公司公告或新闻稿。" if sid == "00" else "本期窗口内无可核实新闻。"
+            p = doc.add_paragraph(empty_msg)
             p.runs[0].font.color.rgb = RGBColor(0x64, 0x6A, 0x73)
             continue
 
@@ -432,6 +461,85 @@ def load_recent_titles(
         if counted_days >= max_days:
             break
     return recent
+
+
+def generate_company_section(client, models_to_try: list[str], company_data: dict) -> dict:
+    """Use Gemini to filter & rewrite raw corporate announcements / press releases into crisp news style."""
+    cands = company_data.get("candidates", []) or []
+    sec_id, sec_name = COMPANY_SECTION
+    if not cands:
+        return {"id": sec_id, "name": sec_name, "items": []}
+
+    cid_to_cand = {c["cid"]: c for c in cands if c.get("cid")}
+    prompt = (
+        "你是建银国际科技研究团队的分析师助理。下面是我们覆盖的科技上市公司过去一天（或周末累计）的官方公告与海外新闻稿原文列表。\n"
+        "请完成以下任务并输出 JSON：\n"
+        "1. **过滤纯程序性噪音**：剔除无实质基本面影响的例行文件（如普通临时股东会材料/无重大决议的投票表决结果、纯章程上传、常规董事名单、常规担保进展、常规理财或外汇套保，除非金额/性质特别重大）。\n"
+        "2. **保留所有有实质信息量的公告与新闻稿**：如业绩预告/快报/财报、并购/股权收购/重大投资扩产、增持/减持/回购/注销股份、股权激励/员工持股解锁、可转债兑付摘牌、监管问询函回复/延期、重大产品发布/战略合作、投资者调研纪要等。\n"
+        "3. **同公司同事件合并**：同一家公司就同一事项发多份公告时合并为 1 条，保留最核心那条的 `cid`。\n"
+        "4. **新闻化改写（严格采用简报新闻风格）**：\n"
+        "   - `title`：简洁专业中文新闻标题，以公司简称开头（如 `立讯精密：拟收购非全资子公司股权构成关连交易`、`壁仞科技：根据H股激励计划授出奖励及购股权`、`士兰微：控股股东完成首次增持股份`），不要照抄冗长的“关于……的公告”官话。\n"
+        "   - `bullets`：如标题已把核心信息说清楚可留空 `[]`；如必要，补充 1 条简短要点（不超过35字，客观准确，不编造原文未提及的数字）。\n"
+        "   - `source_label`：直接沿用候选里的 `source_label`（如 `立讯精密（A股公告）` 或 `Nvidia（Business Wire）`）。\n"
+        "   - `cid` 和 `url`：必须原样保留候选中的 `cid` 与 `url`，严禁编造。\n"
+        "5. 按重要性排序，最多输出 20 条。\n\n"
+        f"候选公告 JSON：\n{json.dumps(cands, ensure_ascii=False)}"
+    )
+
+    resp = None
+    for model in models_to_try:
+        for attempt in range(1, 3):
+            try:
+                print(f"[generate_brief] Generating company news via {model} (attempt {attempt}/2)...")
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=COMPANY_RESPONSE_SCHEMA,
+                        temperature=0.1,
+                        max_output_tokens=8192,
+                    ),
+                )
+                break
+            except Exception as exc:
+                err_msg = str(exc)
+                if "404" in err_msg or "NOT_FOUND" in err_msg:
+                    break
+                if "503" in err_msg or "429" in err_msg or "UNAVAILABLE" in err_msg:
+                    time.sleep(10 * attempt)
+                else:
+                    print(f"[generate_brief] Company news Gemini error: {exc}")
+                    break
+        if resp is not None:
+            break
+
+    items: list[dict] = []
+    if resp is not None:
+        try:
+            parsed = json.loads(resp.text)
+            seen_urls: set[str] = set()
+            for it in parsed.get("items", []):
+                cid = it.get("cid", "")
+                orig = cid_to_cand.get(cid)
+                if not orig:
+                    continue
+                real_url = orig["url"]
+                if real_url in seen_urls:
+                    continue
+                seen_urls.add(real_url)
+                items.append({
+                    "cid": cid,
+                    "title": (it.get("title") or orig["title"]).strip(),
+                    "bullets": [b.strip() for b in (it.get("bullets") or [])[:1] if b.strip()],
+                    "source_label": (it.get("source_label") or orig.get("source_label") or orig["company_cn"]).strip(),
+                    "url": real_url,
+                })
+        except Exception as exc:
+            print(f"[generate_brief] Failed to parse company news JSON: {exc}")
+
+    print(f"[generate_brief] Company news finalized: {len(items)} items (from {len(cands)} raw candidates).")
+    return {"id": sec_id, "name": sec_name, "items": items}
 
 
 def main():
@@ -574,13 +682,26 @@ def main():
         sec["name"] = sname
         sec["items"] = items
         normalized_sections.append(sec)
-    result["sections"] = normalized_sections
+
+    # 独立生成「00 公司新闻（上市公司公告与新闻稿）」板块，置于顶部
+    comp_path = Path("data/company_candidates.json")
+    if comp_path.exists():
+        try:
+            comp_data = json.loads(comp_path.read_text(encoding="utf-8"))
+            company_sec = generate_company_section(client, models_to_try, comp_data)
+        except Exception as exc:
+            print(f"[generate_brief] Company news skipped due to error: {exc}")
+            company_sec = {"id": COMPANY_SECTION[0], "name": COMPANY_SECTION[1], "items": []}
+    else:
+        company_sec = {"id": COMPANY_SECTION[0], "name": COMPANY_SECTION[1], "items": []}
+
+    result["sections"] = [company_sec] + normalized_sections
     if padded_total:
         print(f"[generate_brief] Auto-backfilled {padded_total} items to guarantee 10 items per outlet.")
 
     sec_map = {s["id"]: s for s in result["sections"]}
     shortfalls = []
-    counts = {}
+    counts = {f"{COMPANY_SECTION[0]} {COMPANY_SECTION[1]}": len(company_sec.get("items", []))}
     total_items = 0
     for sid, sname in OUTLET_ORDER:
         cnt = len(sec_map.get(sid, {}).get("items", []))
