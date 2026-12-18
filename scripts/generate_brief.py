@@ -298,8 +298,12 @@ function buildWechatText() {{
     lines.push('');
   }};
   mediaCards.forEach(appendCard);
-  companyCards.forEach(appendCard);
   lines.push('建银国际科技团队');
+  if (companyCards.length) {{
+    lines.push('');
+    lines.push('');
+    companyCards.forEach(appendCard);
+  }}
   return lines.join('\\n').trim();
 }}
 
