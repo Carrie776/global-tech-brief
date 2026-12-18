@@ -7,6 +7,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -205,111 +206,109 @@ def _resolve_gnews_url(url: str) -> str:
     return url
 
 
-def fetch_eastmoney_batch(ann_type: str, code_to_comp: dict[str, dict], cutoff_bj: dt.datetime) -> list[dict]:
-    """Batch-fetch A-share (ann_type='A') or HK (ann_type='H') official announcements from Eastmoney."""
-    codes = list(code_to_comp.keys())
-    results: list[dict] = []
-    chunk_size = 15
+def _fetch_one_sina_a(code: str, comp: dict, cutoff_bj: dt.datetime) -> list[dict]:
+    """Fetch recent A-share announcements for one company from Sina Finance."""
+    url = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllBulletin/stockid/{code}.phtml"
+    items: list[dict] = []
+    try:
+        body = _http_get(url, timeout=12, encoding="gb18030")
+    except Exception:
+        return items
 
-    for i in range(0, len(codes), chunk_size):
-        chunk = codes[i : i + chunk_size]
-        stock_list = ",".join(chunk)
-        url = (
-            f"https://np-anotice-stock.eastmoney.com/api/security/ann"
-            f"?page_size=50&page_index=1&ann_type={ann_type}&stock_list={stock_list}"
-        )
+    # Format: 2026-12-18&nbsp;<a target='_blank' href='/corp/view/vCB_AllBulletinDetail.php?stockid=002475&id=12769162'>Title</a>
+    pat = re.compile(
+        r"(\d{4}-\d{2}-\d{2})(?:&nbsp;|\s)+<a[^>]+href=['\"](/corp/view/vCB_AllBulletinDetail\.php\?[^'\"]+)['\"][^>]*>([^<]+)</a>",
+        re.S,
+    )
+    for m in pat.finditer(body):
+        dstr, href, raw_title = m.group(1), m.group(2), html.unescape(m.group(3)).strip()
         try:
-            raw = _http_get(url, timeout=15)
-            data = json.loads(raw).get("data", {}) or {}
-            items = data.get("list", []) or []
-        except Exception as e:
-            print(f"[fetch_company_news] Eastmoney {ann_type} chunk {i} error: {e}")
+            pub_dt = dt.datetime.strptime(dstr, "%Y-%m-%d").replace(tzinfo=BJ_TZ)
+        except Exception:
             continue
+        if pub_dt < cutoff_bj:
+            break  # list is reverse-chronological
+        if _is_noise_filing(raw_title):
+            continue
+        items.append({
+            "company_cn": comp["cn"],
+            "company_en": comp["en"],
+            "sector": comp["sector"],
+            "ticker": f"{code} CH",
+            "title": raw_title,
+            "summary": "",
+            "url": "https://vip.stock.finance.sina.com.cn" + href,
+            "source_label": f"{comp['cn']}（新浪财经公告）",
+            "published_at": f"{dstr} CST",
+            "market": "A",
+        })
+    return items
 
-        for it in items:
-            title = (it.get("title") or "").strip()
-            if _is_noise_filing(title):
-                continue
 
-            # Parse notice_date (e.g. '2026-12-18 00:00:00') or display_time
-            date_str = (it.get("display_time") or it.get("notice_date") or "").strip()
-            pub_dt = None
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-                try:
-                    pub_dt = dt.datetime.strptime(date_str[:19], fmt).replace(tzinfo=BJ_TZ)
-                    break
-                except Exception:
-                    continue
-            if pub_dt is None or pub_dt < cutoff_bj:
-                continue
-
-            codes_arr = it.get("codes") or []
-            matched_code = ""
-            for cobj in codes_arr:
-                sc = str(cobj.get("stock_code") or "").strip()
-                if sc in code_to_comp:
-                    matched_code = sc
-                    break
-            if not matched_code:
-                continue
-
-            comp = code_to_comp[matched_code]
-            art_code = (it.get("art_code") or "").strip()
-            if not art_code:
-                continue
-
-            detail_url = f"https://data.eastmoney.com/notices/detail/{matched_code}/{art_code}.html"
-            mkt_lbl = "A股公告" if ann_type == "A" else "港股公告"
-            results.append({
-                "company_cn": comp["cn"],
-                "company_en": comp["en"],
-                "sector": comp["sector"],
-                "ticker": f"{matched_code} {'CH' if ann_type == 'A' else 'HK'}",
-                "title": title,
-                "summary": "",
-                "url": detail_url,
-                "source_label": f"{comp['cn']}（{mkt_lbl}）",
-                "published_at": pub_dt.strftime("%Y-%m-%d %H:%M CST"),
-                "market": "A" if ann_type == "A" else "HK",
-            })
-        time.sleep(0.2)
-
+def fetch_sina_a_announcements(code_to_comp: dict[str, dict], cutoff_bj: dt.datetime) -> list[dict]:
+    """Concurrently fetch A-share official announcements from Sina Finance."""
+    results: list[dict] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = {pool.submit(_fetch_one_sina_a, code, comp, cutoff_bj): code for code, comp in code_to_comp.items()}
+        for fut in as_completed(futs):
+            try:
+                results.extend(fut.result())
+            except Exception as e:
+                print(f"[fetch_company_news] Sina A-share {futs[fut]} error: {e}")
     return results
 
 
-def fetch_sina_a_fallback(code_to_comp: dict[str, dict], cutoff_bj: dt.datetime, max_stocks: int = 12) -> list[dict]:
-    """Fallback to Sina Finance A-share announcement page if Eastmoney A-share fails completely."""
+def fetch_hkex_announcements(code_to_comp: dict[str, dict], cutoff_bj: dt.datetime, now_bj: dt.datetime) -> list[dict]:
+    """Fetch HK official announcements directly from HKEXnews (港交所披露易) official JSON endpoint."""
+    from_date = cutoff_bj.strftime("%Y%m%d")
+    to_date = now_bj.strftime("%Y%m%d")
+    url = (
+        f"https://www1.hkexnews.hk/search/titleSearchServlet.do"
+        f"?sortDir=0&sortByOptions=DateTime&category=0&market=SEHK&stockId=-1"
+        f"&documentType=-1&fromDate={from_date}&toDate={to_date}&title=&searchType=0"
+        f"&t1code=-2&t2Gcode=-2&t2code=-2&rowRange=2000&lang=ZH"
+    )
     results: list[dict] = []
-    for code, comp in list(code_to_comp.items())[:max_stocks]:
-        url = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllBulletin/stockid/{code}.phtml"
-        try:
-            body = _http_get(url, timeout=10, encoding="gb18030")
-            # Match <a target="_blank" href="/corp/view/vCB_AllBulletinDetail.php?stockid=...&id=...">Title</a> ... YYYY-MM-DD
-            for m in re.finditer(
-                r'href="(/corp/view/vCB_AllBulletinDetail\.php\?[^"]+)"[^>]*>([^<]+)</a>.*?(\d{4}-\d{2}-\d{2})',
-                body,
-                re.S,
-            ):
-                href, title, dstr = m.group(1), html.unescape(m.group(2)).strip(), m.group(3)
-                if _is_noise_filing(title):
-                    continue
-                pub_dt = dt.datetime.strptime(dstr, "%Y-%m-%d").replace(tzinfo=BJ_TZ)
-                if pub_dt < cutoff_bj:
-                    continue
-                results.append({
-                    "company_cn": comp["cn"],
-                    "company_en": comp["en"],
-                    "sector": comp["sector"],
-                    "ticker": f"{code} CH",
-                    "title": title,
-                    "summary": "",
-                    "url": "https://vip.stock.finance.sina.com.cn" + href,
-                    "source_label": f"{comp['cn']}（新浪财经公告）",
-                    "published_at": f"{dstr} 00:00 CST",
-                    "market": "A",
-                })
-        except Exception:
+    try:
+        raw = _http_get(url, timeout=20)
+        outer = json.loads(raw)
+        rows = json.loads(outer.get("result") or "[]")
+    except Exception as e:
+        print(f"[fetch_company_news] HKEXnews error: {e}")
+        return results
+
+    for row in rows:
+        raw_codes = str(row.get("STOCK_CODE") or "")
+        matched_code = ""
+        for part in re.split(r"<br\s*/?>|,|\s+", raw_codes):
+            c = part.strip().zfill(5) if part.strip().isdigit() else ""
+            if c in code_to_comp:
+                matched_code = c
+                break
+        if not matched_code:
             continue
+
+        title = html.unescape(str(row.get("TITLE") or "")).strip()
+        if _is_noise_filing(title):
+            continue
+        file_link = str(row.get("FILE_LINK") or "").strip()
+        if not file_link:
+            continue
+        full_url = file_link if file_link.startswith("http") else ("https://www1.hkexnews.hk" + file_link)
+        comp = code_to_comp[matched_code]
+        dt_str = str(row.get("DATE_TIME") or "").strip()
+        results.append({
+            "company_cn": comp["cn"],
+            "company_en": comp["en"],
+            "sector": comp["sector"],
+            "ticker": f"{matched_code} HK",
+            "title": title,
+            "summary": "",
+            "url": full_url,
+            "source_label": f"{comp['cn']}（港交所披露易）",
+            "published_at": dt_str,
+            "market": "HK",
+        })
     return results
 
 
@@ -439,12 +438,8 @@ def main() -> None:
 
     print(f"[fetch_company_news] Fetching announcements for {len(COMPANY_UNIVERSE)} companies (A={len(a_map)}, HK={len(hk_map)}, lookback={lookback_hours}h)...")
 
-    a_items = fetch_eastmoney_batch("A", a_map, cutoff_date_bj)
-    if not a_items:
-        print("[fetch_company_news] Eastmoney A-share empty, trying Sina Finance fallback...")
-        a_items = fetch_sina_a_fallback(a_map, cutoff_date_bj)
-
-    hk_items = fetch_eastmoney_batch("H", hk_map, cutoff_date_bj)
+    a_items = fetch_sina_a_announcements(a_map, cutoff_date_bj)
+    hk_items = fetch_hkex_announcements(hk_map, cutoff_date_bj, now_bj)
     overseas_items = fetch_overseas_press_releases(COMPANY_UNIVERSE, cutoff_utc)
 
     # Deduplicate by (company_cn, normalized title) and cap per company to avoid one company flooding
