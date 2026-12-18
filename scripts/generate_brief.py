@@ -10,7 +10,7 @@ from docx.shared import Pt, RGBColor
 from google import genai
 from google.genai import types
 
-COMPANY_SECTION = ("00", "公司新闻（上市公司公告与新闻稿）")
+COMPANY_SECTION = ("14", "公司新闻（上市公司公告与新闻稿）")
 
 OUTLET_ORDER = [
     ("01", "Reuters 路透社"),
@@ -82,7 +82,7 @@ RESPONSE_SCHEMA = {
 }
 
 
-def render_card(item: dict, card_idx: int) -> str:
+def render_card(item: dict, card_idx: int, section_id: str = "") -> str:
     raw_title = item["title"].strip()
     clean_bullets = [b.lstrip("• ").strip() for b in item.get("bullets", [])[:2] if b.strip()]
     raw_url = item["url"].strip()
@@ -95,7 +95,7 @@ def render_card(item: dict, card_idx: int) -> str:
     bullets_json = html.escape(json.dumps(clean_bullets, ensure_ascii=False), quote=True)
 
     return (
-        f'<article class="card" data-id="{card_idx}" data-title="{title_esc}" '
+        f'<article class="card" data-id="{card_idx}" data-section="{html.escape(section_id)}" data-title="{title_esc}" '
         f'data-bullets="{bullets_json}" data-url="{url_esc}" onclick="toggleCard(this, event)">'
         f'<div class="card-head">'
         f'<h3 class="card-title">⭐{title_esc}</h3>'
@@ -121,19 +121,20 @@ def build_html(meta: dict, data: dict, is_draft: bool, live_url: str) -> str:
     card_idx = 0
 
     sec_map = {s["id"]: s for s in data.get("sections", [])}
-    all_sections = [COMPANY_SECTION] + list(OUTLET_ORDER)
+    all_sections = list(OUTLET_ORDER) + [COMPANY_SECTION]
     for sid, sname in all_sections:
         sec = sec_map.get(sid, {"id": sid, "name": sname, "items": []})
         items = sec.get("items", [])
-        nav_label = "公司新闻" if sid == "00" else sname
-        nav_style = ' style="background:#003366;color:#fff;border-color:#003366;"' if sid == "00" else ""
+        is_comp = sid == COMPANY_SECTION[0]
+        nav_label = "公司新闻" if is_comp else sname
+        nav_style = ' style="background:#003366;color:#fff;border-color:#003366;"' if is_comp else ""
         nav_links.append(f'<a href="#sec-{sid}"{nav_style}>{html.escape(nav_label)} ({len(items)})</a>')
         cards_list = []
         for it in items:
             card_idx += 1
-            cards_list.append(render_card(it, card_idx))
+            cards_list.append(render_card(it, card_idx, section_id=sid))
         cards = "".join(cards_list)
-        empty_msg = "本期窗口内暂无重要上市公司公告或新闻稿。" if sid == "00" else "本期窗口内无可核实新闻。"
+        empty_msg = "本期窗口内暂无重要上市公司公告或新闻稿。" if is_comp else "本期窗口内无可核实新闻。"
         sections_html.append(
             f'<section id="sec-{sid}" class="group">'
             f'<h2 class="group-title">{sid} {html.escape(sname)}</h2>'
@@ -275,9 +276,18 @@ function renderSelection() {{
 
 function buildWechatText() {{
   const lines = ['【建银国际科技】全球科技产业观察 ' + ISSUE_CODE, ''];
+  const mediaCards = [];
+  const companyCards = [];
   selectedIds.forEach(id => {{
     const card = document.querySelector('.card[data-id="' + id + '"]');
     if (!card) return;
+    if (card.getAttribute('data-section') === '14') {{
+      companyCards.push(card);
+    }} else {{
+      mediaCards.push(card);
+    }}
+  }});
+  const appendCard = (card) => {{
     const title = card.getAttribute('data-title') || '';
     let bullets = [];
     try {{ bullets = JSON.parse(card.getAttribute('data-bullets') || '[]'); }} catch (e) {{}}
@@ -286,7 +296,9 @@ function buildWechatText() {{
     bullets.slice(0, 2).forEach(b => lines.push('• ' + b));
     lines.push(url);
     lines.push('');
-  }});
+  }};
+  mediaCards.forEach(appendCard);
+  companyCards.forEach(appendCard);
   lines.push('建银国际科技团队');
   return lines.join('\\n').trim();
 }}
@@ -353,7 +365,7 @@ def build_docx(
         run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
 
     sec_map = {s["id"]: s for s in data.get("sections", [])}
-    all_sections = [COMPANY_SECTION] + list(OUTLET_ORDER)
+    all_sections = list(OUTLET_ORDER) + [COMPANY_SECTION]
     total_cnt = sum(len(sec_map.get(sid, {}).get("items", [])) for sid, _ in all_sections)
 
     meta_p = doc.add_paragraph()
@@ -369,7 +381,7 @@ def build_docx(
             run.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
 
         if not items:
-            empty_msg = "本期窗口内暂无重要上市公司公告或新闻稿。" if sid == "00" else "本期窗口内无可核实新闻。"
+            empty_msg = "本期窗口内暂无重要上市公司公告或新闻稿。" if sid == COMPANY_SECTION[0] else "本期窗口内无可核实新闻。"
             p = doc.add_paragraph(empty_msg)
             p.runs[0].font.color.rgb = RGBColor(0x64, 0x6A, 0x73)
             continue
@@ -683,7 +695,7 @@ def main():
         sec["items"] = items
         normalized_sections.append(sec)
 
-    # 独立生成「00 公司新闻（上市公司公告与新闻稿）」板块，置于顶部
+    # 独立生成「14 公司新闻（上市公司公告与新闻稿）」板块，置于最底部
     comp_path = Path("data/company_candidates.json")
     if comp_path.exists():
         try:
@@ -695,7 +707,7 @@ def main():
     else:
         company_sec = {"id": COMPANY_SECTION[0], "name": COMPANY_SECTION[1], "items": []}
 
-    result["sections"] = [company_sec] + normalized_sections
+    result["sections"] = normalized_sections + [company_sec]
     if padded_total:
         print(f"[generate_brief] Auto-backfilled {padded_total} items to guarantee 10 items per outlet.")
 
