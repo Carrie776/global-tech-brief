@@ -57,6 +57,11 @@ PRIORITY_KEYWORDS = (
     "cpo", "硅光", "矽光子", "光模块", "光模組", "光通讯", "光通訊", "800g", "1.6t",
     "asic", "定制芯片", "客製化晶片", "ai服务器", "ai伺服器", "液冷", "数据中心电力", "資料中心電力",
     "ai手机", "ai手機", "ai pc", "ai眼镜", "ai眼鏡", "人形机器人", "人形機器人", "具身智能",
+    # 七、中美芯片政策、出口管制与经贸博弈（高优必追）
+    "export control", "出口管制", "chip ban", "chip curb", "tariff", "tariffs", "关税", "關稅",
+    "trade truce", "贸易休战", "貿易休戰", "entity list", "实体清单", "實體清單",
+    "pentagon", "五角大楼", "1260h", "bessent", "贝森特", "貝森特", "bis ",
+    "veto", "拒签", "否决", "sanction", "制裁", "smuggling", "走私", "us-china", "中美", "美中",
 )
 
 
@@ -184,6 +189,7 @@ OUTLETS = [
             "https://news.google.com/rss/search?q=site:reuters.com/technology+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:reuters.com+(Nvidia+OR+AMD+OR+Broadcom+OR+Intel+OR+Qualcomm+OR+TSMC+OR+ASML)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:reuters.com+(Apple+OR+Microsoft+OR+Google+OR+Amazon+OR+Meta+OR+OpenAI+OR+Anthropic+OR+Tesla)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:reuters.com+(China+OR+US-China)+(chip+OR+semiconductor+OR+%22export+control%22+OR+tariff+OR+%22trade+truce%22+OR+Bessent+OR+Trump+OR+BIS+OR+Pentagon)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -193,6 +199,7 @@ OUTLETS = [
             "https://feeds.bloomberg.com/technology/news.rss",
             "https://news.google.com/rss/search?q=site:bloomberg.com/news/articles+(Nvidia+OR+TSMC+OR+Apple+OR+AMD+OR+Broadcom+OR+ASML+OR+HBM)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:bloomberg.com/news/articles+(OpenAI+OR+Anthropic+OR+Google+OR+Microsoft+OR+Amazon+OR+Meta+OR+xAI)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:bloomberg.com/news/articles+(China+OR+US-China)+(chip+OR+semiconductor+OR+%22export+control%22+OR+tariff+OR+%22trade+truce%22+OR+Bessent+OR+Trump+OR+BIS)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
     {
@@ -202,6 +209,7 @@ OUTLETS = [
             "https://news.google.com/rss/search?q=site:asia.nikkei.com/business/technology+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:asia.nikkei.com+(TSMC+OR+Samsung+OR+Hynix+OR+Kioxia+OR+Huawei+OR+Foxconn+OR+SMIC+OR+Apple)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:asia.nikkei.com+(AI+OR+chip+OR+semiconductor+OR+Nvidia+OR+tech+OR+robot+OR+data+center)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:asia.nikkei.com+(China+OR+US-China)+(chip+OR+%22export+control%22+OR+tariff+OR+%22trade+truce%22+OR+Bessent+OR+Trump)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:asia.nikkei.com/business+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
@@ -212,6 +220,7 @@ OUTLETS = [
             "https://finance.yahoo.com/news/rssindex",
             "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Nvidia+OR+AMD+OR+Broadcom+OR+TSMC+OR+Micron+OR+Supermicro+OR+Dell)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(Apple+OR+Microsoft+OR+Google+OR+Meta+OR+Amazon+OR+Coherent+OR+Lumentum)+when:2d&hl=en-US&gl=US&ceid=US:en",
+            "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(China+OR+US-China)+(chip+OR+semiconductor+OR+%22export+control%22+OR+tariff+OR+%22trade+truce%22+OR+Bessent+OR+Trump)+when:2d&hl=en-US&gl=US&ceid=US:en",
             "https://news.google.com/rss/search?q=site:finance.yahoo.com/news+(AI+OR+chip+OR+semiconductor+OR+cloud+OR+tech)+when:2d&hl=en-US&gl=US&ceid=US:en",
         ],
     },
@@ -258,6 +267,7 @@ OUTLETS = [
             "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(英伟达+OR+台积电+OR+博通+OR+ASML+OR+海力士+OR+美光+OR+HBM+OR+存储)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
             "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(中芯国际+OR+华虹+OR+工业富联+OR+中际旭创+OR+华为+OR+苹果+OR+联想)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
             "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(光模块+OR+CPO+OR+液冷+OR+AI服务器+OR+人形机器人+OR+具身智能)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+            "https://news.google.com/rss/search?q=site:finance.sina.com.cn+(中美+OR+美中+OR+美国)+(芯片+OR+出口管制+OR+关税+OR+贸易休战+OR+贝森特+OR+实体清单+OR+五角大楼)+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
         ],
     },
     {
